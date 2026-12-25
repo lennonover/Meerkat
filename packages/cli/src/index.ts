@@ -69,6 +69,12 @@ function formatTimeline(tl: Timeline): string {
       `重复 ${tl.duplicates.length} 处：${tl.duplicates.map((d) => `${d.key}（seq ${d.seqs.join(', ')}）`).join('，')}`,
     )
   }
+  if (tl.contentConflicts.length > 0) {
+    out.push(`内容矛盾 ${tl.contentConflicts.length} 处（同键但内容不同，两条都已保留）：`)
+    for (const c of tl.contentConflicts) {
+      out.push(`  ${c.key}  seq ${c.seqs.join(', ')}  差异字段：${c.fields.join(', ')}`)
+    }
+  }
   if (tl.seqConflicts.length > 0) {
     out.push(
       `序号冲突 ${tl.seqConflicts.length} 处：${tl.seqConflicts.map((c) => `seq ${c.seq} → ${c.keys.join(' / ')}`).join('，')}`,

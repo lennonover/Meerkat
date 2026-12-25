@@ -182,8 +182,8 @@ pnpm build
 # A clean 14-event execution
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
 
-# A fixture deliberately seeded with a gap, a duplicate, a corrupt line,
-# a seq conflict and an unsupported schema_version
+# A fixture deliberately seeded with a gap, a duplicate, a content conflict,
+# a corrupt line, a seq conflict and an unsupported schema_version
 pnpm meerkat timeline examples/fixtures/defects.jsonl
 
 pnpm test
@@ -211,9 +211,12 @@ And for the defective one — nothing is swallowed:
 ```
 缺口 1 处：seq 5–6
 重复 1 处：tool:toolu_dup:tool.call.requested（seq 3, 4）
+内容矛盾 2 处（同键但内容不同，两条都已保留）：
+  tool:toolu_conflict:tool.call.completed  seq 8, 9  差异字段：output
+  evidence:ev_tampered  seq 10, 11  差异字段：evidence
 序号冲突 1 处：seq 7 → event:evt_d08 / event:evt_d09
 无效 3 行：
-  line 5 — 不是合法 JSON：Expected property name or '}' in JSON at position 2
+  line 5 — 不是合法 JSON：Expected property name or '}' in JSON at position 2 (line 1 column 3)
   line 6 — 事件结构不合法：input：Invalid input；output：Invalid input
   line 7 — 不支持的 schema_version 2（当前支持 1）
 ```
@@ -243,11 +246,12 @@ Meerkat does not run agents. It consumes a **JSONL event stream** — a recordin
 
 An OTel span can say "this step took 2s and called this tool". It has nowhere to put *"this conclusion is supported by that evidence"* — which is the entire basis for the "does the conclusion have backing" dimension. An OTel importer is planned so existing traces can be converted in.
 
-16 event types, discriminated on `type`. Four decisions worth knowing:
+16 event types, discriminated on `type`. Five decisions worth knowing:
 
 | Decision | Why |
 |---|---|
 | Idempotency key is `tool_use_id` / `claim_id` / `evidence.id`, else `event_id` — **never `seq`** | Retries and session resumes re-report with a different `seq`. An early version keyed on `seq`, which meant two *different* events sharing a seq were silently deduped away. That is worse than an error. |
+| Dedupe compares a **content fingerprint**, not just the key | Same key with different content is a *contradiction*, not a duplicate. Two events carrying the same `evidence.id` with different digests means the evidence changed — dropping one and reporting "1 duplicate" hides it. Both are kept and reported as `contentConflicts` with the differing fields. `event_id` / `seq` / `t` are excluded from the fingerprint: the reporter reassigns them, so they carry no meaning. |
 | Ordering is by `t` (epoch ms), not file line order | Hooks can write in parallel; line order is not time order. |
 | Gaps are computed from pre-dedup sequence numbers | A deduped duplicate still occupies its seq — it is not a missing event. |
 | `decision.point` carries `frame` + `before_seq` | It is the cut point for mining: keep the context before it, drop what the source model did next. |

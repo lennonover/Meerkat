@@ -182,7 +182,7 @@ pnpm build
 # 一份干净的 14 条事件执行
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
 
-# 一份故意埋了缺口 / 重复 / 坏行 / 序号冲突 / 不支持的 schema_version 的样本
+# 一份故意埋了缺口 / 重复 / 内容矛盾 / 坏行 / 序号冲突 / 不支持的 schema_version 的样本
 pnpm meerkat timeline examples/fixtures/defects.jsonl
 
 pnpm test
@@ -210,9 +210,12 @@ pnpm test
 ```
 缺口 1 处：seq 5–6
 重复 1 处：tool:toolu_dup:tool.call.requested（seq 3, 4）
+内容矛盾 2 处（同键但内容不同，两条都已保留）：
+  tool:toolu_conflict:tool.call.completed  seq 8, 9  差异字段：output
+  evidence:ev_tampered  seq 10, 11  差异字段：evidence
 序号冲突 1 处：seq 7 → event:evt_d08 / event:evt_d09
 无效 3 行：
-  line 5 — 不是合法 JSON：Expected property name or '}' in JSON at position 2
+  line 5 — 不是合法 JSON：Expected property name or '}' in JSON at position 2 (line 1 column 3)
   line 6 — 事件结构不合法：input：Invalid input；output：Invalid input
   line 7 — 不支持的 schema_version 2（当前支持 1）
 ```
@@ -240,11 +243,12 @@ Meerkat 不跑 Agent，它吃一份 **JSONL 事件流**，也就是一次执行�
 
 OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没地方放**"这条结论是被哪条证据撑着的"**——而这恰好是"结论有没有依据"这个维度的全部基础。OTel 导入器在计划中，现有 trace 可以转进来。
 
-16 种事件类型，按 `type` 做 discriminated union。四个值得知道的设计决定：
+16 种事件类型，按 `type` 做 discriminated union。五个值得知道的设计决定：
 
 | 决定 | 理由 |
 |---|---|
 | 幂等键用 `tool_use_id` / `claim_id` / `evidence.id`，其余用 `event_id` —— **绝不用 `seq`** | 重试和 session resume 会带着不同的 `seq` 重报。第一版用了 `seq` 做键，结果两条**不同**事件占用同一 seq 时被静默去重抹掉了——那比报错更糟。 |
+| 去重比对的是**内容指纹**，不只是键 | 同键但内容不同是**矛盾**，不是重复。两条事件带同一个 `evidence.id` 却有不同 digest，等于证据被改过——丢掉一条再报"重复 1 处"就把它藏起来了。两条都保留，报进 `contentConflicts` 并列出差异字段。`event_id` / `seq` / `t` 不参与指纹：它们由上报方重新分配，不携带含义。 |
 | 顺序靠 `t`（epoch ms），不靠文件行序 | hook 可能并行写入，行序不等于时间序。 |
 | 缺口按**去重之前**的序号集合计算 | 被去重掉的重复上报仍然占着那个 seq，它不是"缺失"。 |
 | `decision.point` 带 `frame` + `before_seq` | 它是挖掘的切点：保留此前的上下文，剪掉源模型接下来的做法。 |

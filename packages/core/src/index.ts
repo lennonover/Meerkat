@@ -20,10 +20,12 @@ export {
   parseEventLines,
   buildTimeline,
   idempotencyKey,
+  contentFingerprint,
   type ParseIssue,
   type ParseResult,
   type Gap,
   type Duplicate,
+  type ContentConflict,
   type SeqConflict,
   type Timeline,
 } from './timeline.js'

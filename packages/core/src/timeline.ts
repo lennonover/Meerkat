@@ -78,6 +78,46 @@ export function idempotencyKey(e: Event): string {
   }
 }
 
+/**
+ * 重报时允许变化的字段：event_id / seq / t 由上报方重新分配，不携带业务含义。
+ * 其余字段都是内容 —— 内容不同就不是"重复上报"，是矛盾。
+ */
+const VOLATILE_FIELDS: ReadonlySet<string> = new Set(['event_id', 'seq', 't'])
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`
+}
+
+function contentOf(e: Event): Record<string, unknown> {
+  const rest: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(e)) {
+    if (!VOLATILE_FIELDS.has(k)) rest[k] = v
+  }
+  return rest
+}
+
+/**
+ * 内容指纹：去掉易变字段后的稳定序列化。
+ *
+ * 幂等去重必须比对它 —— 只比对幂等键会把"同一 ID 但内容不同"静默当成重复抹掉。
+ * 那正是 seq 幂等键那个 bug 的同类失败模式：把矛盾抹平成重复，比报错更糟。
+ */
+export function contentFingerprint(e: Event): string {
+  return stableStringify(contentOf(e))
+}
+
+function differingFields(a: Event, b: Event): string[] {
+  const ra = contentOf(a)
+  const rb = contentOf(b)
+  const keys = new Set([...Object.keys(ra), ...Object.keys(rb)])
+  return [...keys].filter((k) => stableStringify(ra[k]) !== stableStringify(rb[k])).sort()
+}
+
 export interface Gap {
   fromSeq: number
   toSeq: number
@@ -88,6 +128,21 @@ export interface Duplicate {
   seqs: number[]
 }
 
+/**
+ * 同键但内容不同 —— 这不是重复上报，是矛盾。
+ *
+ * 幂等的前提是"重报的内容相同"。内容不同却按重复丢掉，会让矛盾静默消失：
+ * 同一 evidence.id 出现两个不同 digest，等于证据被改过，而时间线只报"重复 1 处"。
+ * 两条都保留，让判定引擎能把它判成 INCONCLUSIVE。
+ */
+export interface ContentConflict {
+  key: string
+  /** 每个内容变体的首个 seq */
+  seqs: number[]
+  /** 变体之间存在差异的字段名 */
+  fields: string[]
+}
+
 export interface SeqConflict {
   executionId: string
   seq: number
@@ -96,10 +151,11 @@ export interface SeqConflict {
 
 export interface Timeline {
   executionIds: string[]
-  /** 已去重、按 (t, seq) 排序 */
+  /** 已去重、按 (t, seq) 排序。内容矛盾的事件全部保留 */
   events: Event[]
   gaps: Gap[]
   duplicates: Duplicate[]
+  contentConflicts: ContentConflict[]
   seqConflicts: SeqConflict[]
   issues: ParseIssue[]
   firstT: number | null
@@ -109,27 +165,40 @@ export interface Timeline {
 }
 
 /**
- * 从解析结果构建时间线：去重、排序、找缺口、找序号冲突。
+ * 从解析结果构建时间线：去重、排序、找缺口、找序号冲突、找内容矛盾。
  *
  * 缺口必须显式暴露而不是被抹平 —— 判定引擎要靠它把相关 check 判成 INCONCLUSIVE，
- * 而不是当成"这些事件本来就不存在"。
+ * 而不是当成"这些事件本来就不存在"。内容矛盾同理。
  */
 export function buildTimeline(parsed: ParseResult): Timeline {
   const issues = [...parsed.issues]
-  const kept = new Map<string, Event>()
+  const kept: Event[] = []
+  /** key → 内容指纹 → 该变体的首个事件 */
+  const variants = new Map<string, Map<string, Event>>()
   const dupSeqs = new Map<string, number[]>()
   const keysBySlot = new Map<string, { executionId: string; seq: number; keys: Set<string> }>()
 
   for (const e of parsed.events) {
     const key = idempotencyKey(e)
-    const first = kept.get(key)
-    if (first) {
-      const list = dupSeqs.get(key)
-      if (list) list.push(e.seq)
-      else dupSeqs.set(key, [e.seq])
-      continue
+    const fingerprint = contentFingerprint(e)
+    const byFingerprint = variants.get(key)
+
+    if (byFingerprint === undefined) {
+      variants.set(key, new Map([[fingerprint, e]]))
+      kept.push(e)
+    } else {
+      const same = byFingerprint.get(fingerprint)
+      if (same) {
+        // 内容相同 —— 真正的重复上报，丢掉并记录
+        const list = dupSeqs.get(key)
+        if (list) list.push(e.seq)
+        else dupSeqs.set(key, [same.seq, e.seq])
+        continue
+      }
+      // 内容不同 —— 矛盾，两条都留
+      byFingerprint.set(fingerprint, e)
+      kept.push(e)
     }
-    kept.set(key, e)
 
     const slot = `${e.execution_id}#${e.seq}`
     const entry = keysBySlot.get(slot)
@@ -137,12 +206,21 @@ export function buildTimeline(parsed: ParseResult): Timeline {
     else keysBySlot.set(slot, { executionId: e.execution_id, seq: e.seq, keys: new Set([key]) })
   }
 
-  const events = [...kept.values()].sort((a, b) => a.t - b.t || a.seq - b.seq)
+  const events = kept.sort((a, b) => a.t - b.t || a.seq - b.seq)
 
-  const duplicates: Duplicate[] = [...dupSeqs.entries()].map(([key, seqs]) => {
-    const first = kept.get(key)
-    return { key, seqs: first ? [first.seq, ...seqs] : seqs }
-  })
+  const duplicates: Duplicate[] = [...dupSeqs.entries()].map(([key, seqs]) => ({ key, seqs }))
+
+  const contentConflicts: ContentConflict[] = [...variants.entries()]
+    .filter(([, byFingerprint]) => byFingerprint.size > 1)
+    .map(([key, byFingerprint]) => {
+      const group = [...byFingerprint.values()]
+      const fields = new Set<string>()
+      const first = group[0] as Event
+      for (const other of group.slice(1)) {
+        for (const f of differingFields(first, other)) fields.add(f)
+      }
+      return { key, seqs: group.map((e) => e.seq), fields: [...fields].sort() }
+    })
 
   const seqConflicts: SeqConflict[] = [...keysBySlot.values()]
     .filter((slot) => slot.keys.size > 1)
@@ -180,7 +258,8 @@ export function buildTimeline(parsed: ParseResult): Timeline {
         runStart = s
       }
     }
-    if (runStart !== null) gaps.push({ fromSeq: runStart, toSeq: max })
+    // 不需要收尾分支：max 取自实际存在的最大 seq，循环到 s = max 时必然命中，
+    // 缺口一定在循环内闭合。尾部缺口在当前模型下不可达。
   }
 
   const counts: Partial<Record<EventType, number>> = {}
@@ -194,6 +273,7 @@ export function buildTimeline(parsed: ParseResult): Timeline {
     events,
     gaps,
     duplicates,
+    contentConflicts,
     seqConflicts,
     issues,
     firstT: first ? first.t : null,

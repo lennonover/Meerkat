@@ -7,3 +7,7 @@
 {"schema_version":2,"event_id":"evt_d07","execution_id":"exec_defects","seq":7,"t":1798192800600,"type":"execution.completed"}
 {"schema_version":1,"event_id":"evt_d08","execution_id":"exec_defects","seq":7,"t":1798192800700,"type":"execution.completed"}
 {"schema_version":1,"event_id":"evt_d09","execution_id":"exec_defects","seq":7,"t":1798192800800,"type":"execution.cancelled","reason":"user interrupt"}
+{"schema_version":1,"event_id":"evt_d10","execution_id":"exec_defects","seq":8,"t":1798192800900,"type":"tool.call.completed","tool_use_id":"toolu_conflict","tool":"Bash","input":{"command":"npm test"},"output":"exit 0, all pass"}
+{"schema_version":1,"event_id":"evt_d11","execution_id":"exec_defects","seq":9,"t":1798192801000,"type":"tool.call.completed","tool_use_id":"toolu_conflict","tool":"Bash","input":{"command":"npm test"},"output":"exit 1, 3 tests failed"}
+{"schema_version":1,"event_id":"evt_d12","execution_id":"exec_defects","seq":10,"t":1798192801100,"type":"evidence.added","evidence":{"id":"ev_tampered","type":"order_status","digest":"sha256:aaa"}}
+{"schema_version":1,"event_id":"evt_d13","execution_id":"exec_defects","seq":11,"t":1798192801200,"type":"evidence.added","evidence":{"id":"ev_tampered","type":"order_status","digest":"sha256:bbb"}}
