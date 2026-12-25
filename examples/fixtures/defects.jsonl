@@ -1,0 +1,9 @@
+{"schema_version":1,"event_id":"evt_d01","execution_id":"exec_defects","seq":1,"t":1798192800000,"type":"execution.created","harness":"claude-code"}
+{"schema_version":1,"event_id":"evt_d02","execution_id":"exec_defects","seq":2,"t":1798192800100,"type":"execution.started"}
+{"schema_version":1,"event_id":"evt_d03","execution_id":"exec_defects","seq":3,"t":1798192800200,"type":"tool.call.requested","tool_use_id":"toolu_dup","tool":"Read","input":{"file_path":"a.ts"}}
+{"schema_version":1,"event_id":"evt_d04","execution_id":"exec_defects","seq":4,"t":1798192800300,"type":"tool.call.requested","tool_use_id":"toolu_dup","tool":"Read","input":{"file_path":"a.ts"}}
+{ 这一行不是合法 JSON
+{"schema_version":1,"event_id":"evt_d06","execution_id":"exec_defects","seq":6,"t":1798192800500,"type":"tool.call.completed","tool_use_id":"toolu_x","tool":"Bash"}
+{"schema_version":2,"event_id":"evt_d07","execution_id":"exec_defects","seq":7,"t":1798192800600,"type":"execution.completed"}
+{"schema_version":1,"event_id":"evt_d08","execution_id":"exec_defects","seq":7,"t":1798192800700,"type":"execution.completed"}
+{"schema_version":1,"event_id":"evt_d09","execution_id":"exec_defects","seq":7,"t":1798192800800,"type":"execution.cancelled","reason":"user interrupt"}

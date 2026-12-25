@@ -1,0 +1,39 @@
+# 本地规划与私有笔记（不入公开仓库）
+meerkat_prd.md
+PLAN.md
+docs/github-about.md
+
+# 依赖与构建产物
+node_modules/
+dist/
+.turbo/
+coverage/
+
+# 运行期产物
+.meerkat/
+*.db
+*.db-journal
+
+# 系统文件
+.DS_Store
+
+# 本地工作日志与 Agent 记忆（不入公开仓库）
+.workbuddy/
+
+# logo 源文件（仓库内用 logo.webp，22KB）
+logo.png
+
+# 环境变量与日志（防止未来误提交）
+.env
+.env.*
+*.log
+pnpm-debug.log*
+npm-debug.log*
+
+# 编辑器 / IDE
+.vscode/
+.idea/
+*.swp
+
+# TypeScript 增量构建缓存
+*.tsbuildinfo

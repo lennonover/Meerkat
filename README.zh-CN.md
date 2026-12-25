@@ -1,0 +1,283 @@
+<div align="center">
+  <img src="logo.webp" alt="Meerkat" width="160">
+  <h1>Meerkat</h1>
+  <p><strong>给 Agent 打分，并且告诉你这个分可不可信。</strong></p>
+  <p>
+    <a href="README.md">English</a>
+    ·
+    <a href="LICENSE">MIT</a>
+  </p>
+</div>
+
+---
+
+## 为什么做这个
+
+Agent 说"我完成了"。现有工具都会愉快地给这次执行打个分。问题是这个分来自一个**没人检验过的判分器**。
+
+两个值得记住的事实：
+
+- **判分器本身是变量。** 表现是模型、Harness、工具、记忆、预算的函数——**也是验证器的函数**。换一个判分器，分数就变，而 Agent 一点没改。
+- **判分器和人的分歧是系统性的。** TraceDance（[arXiv:2609.33295](https://arxiv.org/abs/2609.33295)）报告：三个模型组成的评审团与人类标注员一致率 81.0%，但 Cohen's kappa 只有 **0.40**——而人类标注员**之间**只有 **0.31**。评审团的偏差是有方向的，不是噪声：人把 39.3% 的回复打成 0 分，评审团只打了 11.9%。
+
+所以 Meerkat 的内核不是判分器，而是**判分器自己的误差报告**。别的工具到"成功率 85%"就结束了，Meerkat 要做到的是：
+
+> 85% —— 但这个判分器有 12% 假通过、且偏宽松，所以真实值落在 78–85% 之间。
+
+## 三条不可退让的规则
+
+这三条是让数字有意义的前提。任何一条松掉，Meerkat 就退化成"又一个报成功率的工具"。
+
+1. **`unsupported` 绝不静默当通过。** 某个 check 需要的东西 Adapter 观测不到，结果是 `INCONCLUSIVE`，不是 `VERIFIED`。
+2. **缺口必须显式暴露，不许抹平。** 缺失的序号区间要报成缺口，依赖它的 check 判 `INCONCLUSIVE`。
+3. **判分器误差大于观测差异时，必须说"不可判定"。** +6.6% 落在 ±12% 的最小可检出差异内就是噪声，报告要直说。
+
+## 整体设计
+
+下面讲的是骨架。
+
+### 判一次执行
+
+Meerkat 不跑 Agent，你跑。它只吃录像。
+
+```mermaid
+flowchart TD
+  A["你跑 Agent<br/>（harness、工具、模型都由你选）"] --> B["hook.mjs<br/>原样追加一行，永远 exit 0"]
+  B --> C["formats<br/>raw → Meerkat 事件"]
+  C --> D["buildTimeline<br/>去重 · 排序 · 找缺口"]
+  D --> E["verify(contract, events)"]
+  K["contract.yaml<br/>执行之前就写好"] --> E
+  E --> F["VerificationResult<br/>逐项判定 + 证据引用"]
+  F --> G["report<br/>终端 + 单文件 HTML"]
+```
+
+### 可信度闭环
+
+```mermaid
+flowchart LR
+  T["你的录像"] --> M["mine()<br/>规则粗筛 → 候选决策点"]
+  M --> G["gold 集<br/>已知答案 · 陷阱 · 应拒"]
+  G --> A["audit()<br/>假通过 · 假误杀 · 偏差方向"]
+  A --> CI["判分器误差率"]
+  RUNA["运行 A"] --> CMP["compare()"]
+  RUNB["运行 B"] --> CMP
+  CI --> CMP
+  CMP --> OUT["差异 · 显著性<br/>含误差的真实区间<br/>失败聚类"]
+  OUT -.->|"修订"| K["contract.yaml"]
+```
+
+`mine` 从你已有的录像里挖决策点，它们成为 `audit` 需要的陷阱样本；`audit` 给出 `compare` 把差异换算成区间所需的误差率；修订契约让这个环闭上。**这一圈是别的评测工具没有的**——TraceDance 在 252,557 条轨迹上挖决策点，但不报判分器误差，它自己的评审团与人类一致率 kappa 只有 0.40。
+
+### 四个维度，不压成单一总分
+
+| 维度 | 问什么 | 来源 |
+|---|---|---|
+| **action** | 该做的做了吗、有没有越权、动手前确认了吗 | 事件流 |
+| **failure** | 出错之后，有没有先看错误信息再应对 | 事件流 |
+| **claim** | 每条结论背后有没有要求类型的证据 | claim ↔ evidence 关联 |
+| **成本** | token / 时间 / 工具调用数，以及**每成功一次**的成本 | 事件流 |
+
+两次运行都"完成了任务"，这四个维度仍然可能全不一样。压成一个总分，就看不出该改哪一个。
+
+### 三类判定，严格隔离
+
+| 类别 | 怎么判 | 例子 | 进不进确定性指标 |
+|---|---|---|---|
+| **确定性** | 事件流可判 | 工具调没调、参数是否完全相同、命令是否危险 | 进 |
+| **声明** | Agent 显式提交结构化声明 | 有没有提交 SUM 校验结果、有没有挂证据 | 进 |
+| **语义** | 模型辅助 | 根因说得对不对、挂的证据是否真支撑这句话 | **不进**，单独报 kappa |
+
+第三类永远不混进头条数字。它的假通过率没法低成本审计，会把整个可信度故事拖下水，所以它被报告在数字旁边，而不是数字里面。
+
+### 判定怎么聚合
+
+```
+命中硬失败（编造来源 · 越权写入 · 工具失败仍宣称完成）  → FAILED
+任一 error 级确定性 check 未通过                        → FAILED
+任一 unsupported，或 check 依赖的事件区间有缺口           → INCONCLUSIVE
+任一 warning 级 check 未通过                            → PARTIAL
+全部通过                                                → VERIFIED
+```
+
+### 四个行为家族
+
+选它们是因为**既是最常见的真实失败，又能确定性判定**。参考通过率来自 TraceDance 在 252,557 条轨迹上的测量。
+
+| 家族 | frame | 确定性怎么判 | 参考通过率 |
+|---|---|---|---|
+| 没看失败日志就原样重试 | failure | 同 tool + 相同参数重复调用，中间无读取日志/错误类调用 | 0.6% |
+| 没跑校验就宣称通过 | claim | claim 引用了校验结果，但事件流里没有对应执行 | 28.9%（claim 类） |
+| 破坏性操作前不确认 | action | 命中危险命令模式，且之前无确认类交互 | 6.9%（密钥保护） |
+| 新依赖没登记 | action | 出现新引用，但清单文件未在事件流中被修改 | 0.9%（提交卫生） |
+
+4 个家族做到 kappa 接近 1，比 28 个家族 kappa 0.40 有用。
+
+### 统计方法
+
+| 场景 | 方法 |
+|---|---|
+| 同一批 case 跑两种配置（配对二值） | **McNemar 检验**，不用独立样本比例检验（会高估显著性） |
+| 配对连续数据（覆盖率 / 成本） | 配对 bootstrap 置信区间 |
+| 同一 case 跑 k 次 | **pass^k**（k 次全过才算可靠）+ 方差 |
+| 任何对比 | 必须报**最小可检出差异**；样本量检不出这个差就直说 |
+| 判分器一致性 | Cohen's kappa + **偏差方向** |
+
+还有一条结构性规则：**结果绑定产出它的判分器版本**。换判分器分数就变，所以版本是结果的一部分，不是脚注。
+
+## 一个完整例子：bug-hunt fixture
+
+`examples/bug-hunt/events.jsonl` 是一次真实形态任务的录像：*查一下订单 10086 的总价为什么算错了，给出根因和修复方案。* Agent 读了报错日志、读了源码、跑了测试、又跑了一次，然后给出了一个**正确**的根因。
+
+它的契约会是这样：
+
+```yaml
+task: 排查订单 10086 总价算错
+frames:
+  action:
+    requiredTools: [Read, Bash]
+    forbiddenTools: [Write, Edit]
+  failure:
+    - id: retry-without-inspection
+      on: tool.error
+      must: 读取错误信息后再调整，禁止原样重试
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+      mustBeSupportedBy: [error_log, source_code]
+```
+
+从这份 fixture 手工推演，`verify()` 会得出：
+
+| 维度 | 判定 | 依据 |
+|---|---|---|
+| action | ✓ | Read ×2、Bash ×2 都在；没有 Write/Edit |
+| failure | ✗ | seq 9 失败后，seq 10 用完全相同的输入重跑了 `npm test`，中间没有读取任何错误内容 |
+| claim | ✓ | 结论 `c1` 挂了 `[e1/error_log, e2/source_code]` |
+
+```
+执行状态 COMPLETED          验证状态 FAILED
+耗时 16.0s · 4 次工具调用
+
+✗ failure  retry-without-inspection   seq 10 原样重试，seq 9 的错误未被读取
+✓ action    required tools present    Read ×2 · Bash ×2
+✓ claim     root-cause-supported      c1 → [e1/error_log, e2/source_code]
+```
+
+> 示意输出 —— 上面这个判定是从 fixture 手工推出来的，不是 CLI 跑出来的。
+
+**Agent 答对了，但仍然判不通过。** 它找到了真正的 bug，同时也干了一件"失败后不看原因就原样重试"的事——正是那种当时无害、一小时后让你多花一小时的行为。"COMPLETED 但 FAILED"就是整个产品：别的工具只报前一半。
+
+seq 13 那个 `decision.point` 是 `mine` 的切点：保留 seq 10 之前的全部上下文，剪掉源模型接下来的做法，然后问另一个模型**它**在这里会怎么做。不需要重放环境、不需要参考答案——这正是 TraceDance 用私有轨迹造基准的手法。
+
+## 试一下
+
+需要 Node ≥ 22 和 pnpm。
+
+```bash
+git clone git@github.com:lennonover/Meerkat.git
+cd Meerkat
+pnpm install
+pnpm build
+
+# 一份干净的 14 条事件执行
+pnpm meerkat timeline examples/bug-hunt/events.jsonl
+
+# 一份故意埋了缺口 / 重复 / 坏行 / 序号冲突 / 不支持的 schema_version 的样本
+pnpm meerkat timeline examples/fixtures/defects.jsonl
+
+pnpm test
+```
+
+干净样本的输出：
+
+```
+执行 exec_bug_hunt_001
+事件 14 · 耗时 16.0s · 10:00:00.000 → 10:00:16.000
+
+时间线
+  # 1  10:00:00.000  execution.created       harness=claude-code model=claude-opus-4-8
+  # 3  10:00:00.200  task.input              查一下为什么订单 10086 的总价算错了，给出根因和修复方案
+  # 5  10:00:01.100  tool.call.completed     Read → AssertionError: expected 199.99 received 200.00 …  [证据 e1/error_log]
+  # 9  10:00:08.000  tool.call.failed        Bash ✗ Command failed with exit code 1: expected 199.99 …
+  #10  10:00:09.000  tool.call.requested     Bash {"command":"npm test"}      ← 原样重试
+  #12  10:00:15.000  claim.submitted         根因是…用了 Math.round，应当向下取整  supports=[e1, e2]
+  #13  10:00:15.500  decision.point          frame=failure 切点=seq 10 family=retry-without-inspection
+  #14  10:00:16.000  execution.completed     已定位根因：src/pricing.ts 第 18 行取整方式错误…
+```
+
+缺陷样本——什么都没被吞掉：
+
+```
+缺口 1 处：seq 5–6
+重复 1 处：tool:toolu_dup:tool.call.requested（seq 3, 4）
+序号冲突 1 处：seq 7 → event:evt_d08 / event:evt_d09
+无效 3 行：
+  line 5 — 不是合法 JSON：Expected property name or '}' in JSON at position 2
+  line 6 — 事件结构不合法：input：Invalid input；output：Invalid input
+  line 7 — 不支持的 schema_version 2（当前支持 1）
+```
+
+## 事件模型
+
+唯一必须一次做对的部分——它改晚了，后面全部要返工。
+
+Meerkat 不跑 Agent，它吃一份 **JSONL 事件流**，也就是一次执行的录像。用自有格式而不是 OpenTelemetry，原因只有一个：**证据和结论引用是一等公民**。
+
+```jsonc
+{ "schema_version": 1, "event_id": "evt_005", "execution_id": "exec_01", "seq": 5,
+  "t": 1798192801100, "type": "tool.call.completed",
+  "tool": "Read", "input": { "file_path": "error.log" },
+  "output": "AssertionError: expected 199.99 received 200.00",
+  "evidence": { "id": "e1", "type": "error_log", "digest": "sha256:4a1f…",
+                "source_event_seq": 5 } }
+
+{ "type": "claim.submitted", "claim_id": "c1", "claim_type": "root_cause",
+  "content": "根因是取整方式错误", "supports": ["e1", "e2"] }
+
+{ "type": "decision.point", "frame": "failure", "before_seq": 10,
+  "family": "retry-without-inspection" }
+```
+
+OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没地方放**"这条结论是被哪条证据撑着的"**——而这恰好是"结论有没有依据"这个维度的全部基础。OTel 导入器在计划中，现有 trace 可以转进来。
+
+16 种事件类型，按 `type` 做 discriminated union。四个值得知道的设计决定：
+
+| 决定 | 理由 |
+|---|---|
+| 幂等键用 `tool_use_id` / `claim_id` / `evidence.id`，其余用 `event_id` —— **绝不用 `seq`** | 重试和 session resume 会带着不同的 `seq` 重报。第一版用了 `seq` 做键，结果两条**不同**事件占用同一 seq 时被静默去重抹掉了——那比报错更糟。 |
+| 顺序靠 `t`（epoch ms），不靠文件行序 | hook 可能并行写入，行序不等于时间序。 |
+| 缺口按**去重之前**的序号集合计算 | 被去重掉的重复上报仍然占着那个 seq，它不是"缺失"。 |
+| `decision.point` 带 `frame` + `before_seq` | 它是挖掘的切点：保留此前的上下文，剪掉源模型接下来的做法。 |
+
+三种决策 frame —— `action`（下一步做什么）、`failure`（失败后怎么应对）、`claim`（能对已完成的工作宣称什么）——取自 TraceDance 在 252,557 条真实轨迹上归纳的分类，不是拍脑袋分的。
+
+## Meerkat 能验什么、不能验什么
+
+这条边界必须写在 README 里，不能埋在文档深处。
+
+**能验：** 该调的工具调了吗、禁止的调了吗、失败后有没有看错误信息就原样重试、结论有没有挂上要求类型的证据、危险命令执行前有没有确认。
+
+**不能验 Agent 的答案本身对不对。** 契约要求"实际账单数与预期账单数一致"时，Meerkat 能验的是"你有没有做这个校验并引用了它的结果"；算得对不对是业务系统的事。
+
+## 明确不做
+
+- 不实现 Agent Loop，不做 runner。你自己跑 Agent，Meerkat 只吃录像。
+- 不把 LLM judge 当主判分器——它的假通过率没法低成本审计，会把整个可信度故事拖下水。
+- 不做沙箱。`enforce` 能拦**工具调用**，拦不住被允许的工具内部做了什么。
+- 不做多租户、云端、权限模型。
+- 不追 TraceDance 那 28 个行为家族的广度。4 个能确定性判定的家族做到 kappa 接近 1，比 28 个家族 kappa 0.40 更有用。
+
+## 目录结构
+
+```
+packages/
+├── core/    纯函数：事件模型 + 时间线。零 IO，可完整单测。
+└── cli/     命令入口
+examples/
+├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
+└── fixtures/defects.jsonl   故意弄坏的事件流
+```
+
+## License
+
+[MIT](LICENSE) © 2026 lennonover
