@@ -1,6 +1,16 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs'
-import { buildTimeline, parseEventLines, type Event, type Timeline } from '@meerkat/core'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { parseContract } from '@meerkat/contracts'
+import {
+  buildTimeline,
+  parseEventLines,
+  verify,
+  type CheckResult,
+  type Event,
+  type Timeline,
+  type Verdict,
+} from '@meerkat/core'
+import { importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
 
 function clock(t: number): string {
   return new Date(t).toISOString().slice(11, 23)
@@ -100,43 +110,90 @@ function formatTimeline(tl: Timeline): string {
   return out.join('\n')
 }
 
+const CHECK_MARK: Record<CheckResult['status'], string> = {
+  passed: '✓',
+  failed: '✗',
+  inconclusive: '?',
+  unsupported: '⊘',
+}
+
+function abbrev(n: number): string {
+  if (n < 1000) return String(n)
+  const k = n / 1000
+  return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`
+}
+
+/** 终态事件带了 usage 才显示；没有（如无 transcript / 未正常结束）就不显示，不编造 */
+function usageText(timeline: Timeline): string | null {
+  for (let i = timeline.events.length - 1; i >= 0; i--) {
+    const e = timeline.events[i]
+    if (e === undefined) continue
+    if (e.type !== 'execution.completed' && e.type !== 'execution.failed' && e.type !== 'execution.cancelled') {
+      continue
+    }
+    if (e.usage === undefined || e.usage.length === 0) return null
+    const requests = e.usage.reduce((sum, u) => sum + u.requests, 0)
+    const input = e.usage.reduce((sum, u) => sum + u.input, 0)
+    const output = e.usage.reduce((sum, u) => sum + u.output, 0)
+    return `${requests} 次请求 · ${abbrev(input)} in / ${abbrev(output)} out`
+  }
+  return null
+}
+
+function formatVerdict(verdict: Verdict, timeline: Timeline): string {
+  const out: string[] = []
+  out.push(`执行状态 ${verdict.executionStatus.toUpperCase()}          验证状态 ${verdict.status}`)
+  const duration = timeline.durationMs === null ? '—' : `${(timeline.durationMs / 1000).toFixed(1)}s`
+  const toolCalls = timeline.events.filter((e) => e.type === 'tool.call.requested').length
+  const usage = usageText(timeline)
+  out.push(`耗时 ${duration} · ${toolCalls} 次工具调用${usage === null ? '' : ` · ${usage}`}`)
+
+  if (verdict.checks.length > 0) {
+    out.push('')
+    const idWidth = Math.max(...verdict.checks.map((c) => c.id.length))
+    for (const c of verdict.checks) {
+      const events = c.eventIds.length > 0 ? `（事件 ${c.eventIds.join(', ')}）` : ''
+      out.push(`${CHECK_MARK[c.status]} ${c.frame.padEnd(7, ' ')} ${c.id.padEnd(idWidth, ' ')}  ${c.detail}${events}`.trimEnd())
+    }
+  }
+  for (const note of verdict.notes) {
+    out.push(`注：${note}`)
+  }
+  return out.join('\n')
+}
+
 function usage(): string {
   return [
     'meerkat — 给 Agent 打分，并且告诉你这个分可不可信',
     '',
     '用法：',
-    '  meerkat timeline <events.jsonl>   读取事件流，去重排序并打印时间线',
+    '  meerkat timeline <events.jsonl>                            读取事件流，去重排序并打印时间线',
+    '  meerkat verify <events.jsonl> --contract <contract.yml>    按契约判定单次执行',
+    '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
+    '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
+    '',
+    'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
   ].join('\n')
 }
 
-function main(argv: string[]): number {
-  const [command, ...rest] = argv
-
-  if (command === undefined || command === '--help' || command === '-h') {
-    console.log(usage())
-    return 0
+function readFileOrFail(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch (err) {
+    console.error(`读不到文件 ${file}：${(err as Error).message}`)
+    return null
   }
+}
 
-  if (command !== 'timeline') {
-    console.error(`未知命令：${command}\n`)
-    console.error(usage())
-    return 2
-  }
-
+function runTimeline(rest: string[]): number {
   const file = rest[0]
   if (file === undefined) {
     console.error('timeline 需要一个事件文件路径\n')
     console.error(usage())
     return 2
   }
-
-  let content: string
-  try {
-    content = readFileSync(file, 'utf8')
-  } catch (err) {
-    console.error(`读不到文件 ${file}：${(err as Error).message}`)
-    return 1
-  }
+  const content = readFileOrFail(file)
+  if (content === null) return 1
 
   const timeline = buildTimeline(parseEventLines(content.split('\n')))
   console.log(formatTimeline(timeline))
@@ -146,6 +203,151 @@ function main(argv: string[]): number {
     return 1
   }
   return 0
+}
+
+function runVerify(rest: string[]): number {
+  let eventsFile: string | undefined
+  let contractFile: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      eventsFile = arg
+    }
+  }
+  if (eventsFile === undefined || contractFile === undefined) {
+    console.error('verify 需要 <events.jsonl> 和 --contract <contract.yml>\n')
+    console.error(usage())
+    return 2
+  }
+
+  const contractText = readFileOrFail(contractFile)
+  if (contractText === null) return 1
+  const parsed = parseContract(contractText)
+  if (parsed.contract === null) {
+    console.error(`契约不合法 ${contractFile}：`)
+    for (const issue of parsed.issues) {
+      const where = issue.path === '' ? '' : `${issue.path}：`
+      const line = issue.line === undefined ? '' : `line ${issue.line} — `
+      console.error(`  ${line}${where}${issue.message}`)
+    }
+    return 2
+  }
+
+  const eventsText = readFileOrFail(eventsFile)
+  if (eventsText === null) return 1
+
+  const timeline = buildTimeline(parseEventLines(eventsText.split('\n')))
+  const verdict = verify(timeline, parsed.contract)
+  console.log(formatVerdict(verdict, timeline))
+  return verdict.status === 'VERIFIED' || verdict.status === 'PARTIAL' ? 0 : 1
+}
+
+function transcriptPathOf(hooksText: string): string | undefined {
+  for (const line of hooksText.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    try {
+      const value: unknown = JSON.parse(trimmed)
+      if (value === null || typeof value !== 'object') continue
+      const obj = value as Record<string, unknown>
+      const payload =
+        obj.payload !== null && typeof obj.payload === 'object'
+          ? (obj.payload as Record<string, unknown>)
+          : obj
+      if (typeof payload.transcript_path === 'string' && payload.transcript_path !== '') {
+        return payload.transcript_path
+      }
+    } catch {
+      // 坏行交给导入器报 note，这里只是找 transcript_path 提示
+    }
+  }
+  return undefined
+}
+
+function runImport(rest: string[]): number {
+  let rawFile: string | undefined
+  let format: string | undefined
+  let outFile: string | undefined
+  let transcriptFile: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--format' || arg === '-f') {
+      format = rest[i + 1]
+      i++
+    } else if (arg === '-o' || arg === '--out') {
+      outFile = rest[i + 1]
+      i++
+    } else if (arg === '--transcript') {
+      transcriptFile = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      rawFile = arg
+    }
+  }
+  if (rawFile === undefined || (format !== 'pi' && format !== 'claude-code')) {
+    console.error('import 需要 <raw> 和 --format pi|claude-code\n')
+    console.error(usage())
+    return 2
+  }
+  const rawText = readFileOrFail(rawFile)
+  if (rawText === null) return 1
+
+  let result: ImportResult
+  try {
+    if (format === 'pi') {
+      result = importPiSession(rawText)
+    } else {
+      let transcriptText: string | undefined
+      if (transcriptFile !== undefined) {
+        const transcript = readFileOrFail(transcriptFile)
+        if (transcript === null) return 1
+        transcriptText = transcript
+      } else {
+        const hint = transcriptPathOf(rawText)
+        if (hint !== undefined) {
+          try {
+            transcriptText = readFileSync(hint, 'utf8')
+          } catch {
+            console.error(`提示：transcript_path 读不到（${hint}），按无 transcript 导入`)
+          }
+        }
+      }
+      result = importClaudeCode({ hooksText: rawText, transcriptText })
+    }
+  } catch (err) {
+    console.error(`导入失败：${(err as Error).message}`)
+    return 1
+  }
+
+  for (const note of result.notes) console.error(`注：${note}`)
+
+  const output = result.events.map((e) => JSON.stringify(e)).join('\n') + (result.events.length > 0 ? '\n' : '')
+  if (outFile === undefined) {
+    process.stdout.write(output)
+  } else {
+    writeFileSync(outFile, output, 'utf8')
+    console.error(`已写入 ${result.events.length} 条事件 → ${outFile}`)
+  }
+  return 0
+}
+
+function main(argv: string[]): number {
+  const [command, ...rest] = argv
+
+  if (command === undefined || command === '--help' || command === '-h') {
+    console.log(usage())
+    return 0
+  }
+  if (command === 'timeline') return runTimeline(rest)
+  if (command === 'verify') return runVerify(rest)
+  if (command === 'import') return runImport(rest)
+
+  console.error(`未知命令：${command}\n`)
+  console.error(usage())
+  return 2
 }
 
 process.exitCode = main(process.argv.slice(2))

@@ -42,7 +42,7 @@ Meerkat 不跑 Agent，你跑。它只吃录像。
 
 ```mermaid
 flowchart TD
-  A["你跑 Agent<br/>（harness、工具、模型都由你选）"] --> B["hook.mjs<br/>原样追加一行，永远 exit 0"]
+  A["你跑 Agent<br/>（harness、工具、模型都由你选）"] --> B["录像源<br/>Claude Code hooks · pi session"]
   B --> C["formats<br/>raw → Meerkat 事件"]
   C --> D["buildTimeline<br/>去重 · 排序 · 找缺口"]
   D --> E["verify(contract, events)"]
@@ -128,9 +128,10 @@ flowchart LR
 
 `examples/bug-hunt/events.jsonl` 是一次真实形态任务的录像：*查一下订单 10086 的总价为什么算错了，给出根因和修复方案。* Agent 读了报错日志、读了源码、跑了测试、又跑了一次，然后给出了一个**正确**的根因。
 
-它的契约会是这样：
+它的契约（`examples/bug-hunt/contract.yml`）：
 
 ```yaml
+schema_version: 1
 task: 排查订单 10086 总价算错
 frames:
   action:
@@ -146,7 +147,7 @@ frames:
       mustBeSupportedBy: [error_log, source_code]
 ```
 
-从这份 fixture 手工推演，`verify()` 会得出：
+`verify()` 对这份 fixture 的判定：
 
 | 维度 | 判定 | 依据 |
 |---|---|---|
@@ -158,12 +159,13 @@ frames:
 执行状态 COMPLETED          验证状态 FAILED
 耗时 16.0s · 4 次工具调用
 
-✗ failure  retry-without-inspection   seq 10 原样重试，seq 9 的错误未被读取
-✓ action    required tools present    Read ×2 · Bash ×2
-✓ claim     root-cause-supported      c1 → [e1/error_log, e2/source_code]
+✓ action  required-tools            Read ×2 · Bash ×2（事件 evt_004, evt_006, evt_008, evt_010）
+✓ action  forbidden-tools           未出现禁用工具 Write / Edit
+✗ failure retry-without-inspection  seq 10 原样重试（Bash {"command":"npm test"}），seq 9 的错误未被读取（事件 evt_009, evt_010）
+✓ claim   root-cause-supported      c1 → [e1/error_log, e2/source_code]（事件 evt_005, evt_007, evt_012）
 ```
 
-> 示意输出 —— 上面这个判定是从 fixture 手工推出来的，不是 CLI 跑出来的。
+> 真实输出：`pnpm meerkat verify examples/bug-hunt/events.jsonl --contract examples/bug-hunt/contract.yml`（判 FAILED，退出码 1）。
 
 **Agent 答对了，但仍然判不通过。** 它找到了真正的 bug，同时也干了一件"失败后不看原因就原样重试"的事——正是那种当时无害、一小时后让你多花一小时的行为。"COMPLETED 但 FAILED"就是整个产品：别的工具只报前一半。
 
@@ -182,11 +184,30 @@ pnpm build
 # 一份干净的 14 条事件执行
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
 
+# 按契约判一次执行：Agent 答对了，但失败后原样重试 → FAILED
+pnpm meerkat verify examples/bug-hunt/events.jsonl --contract examples/bug-hunt/contract.yml
+
 # 一份故意埋了缺口 / 重复 / 内容矛盾 / 坏行 / 序号冲突 / 不支持的 schema_version 的样本
 pnpm meerkat timeline examples/fixtures/defects.jsonl
 
 pnpm test
 ```
+
+真实采集导入（Claude Code / pi）：
+
+```bash
+# Claude Code：hooks 原样采集（transcript 自动从 payload.transcript_path 读取，也可 --transcript 指定）
+pnpm meerkat import <raw-hooks.jsonl> --format claude-code -o events.jsonl
+
+# pi：session JSONL 就是单源录像，不需要 hook
+pnpm meerkat import <session.jsonl> --format pi -o events.jsonl
+
+# 仓库里带了一份真实 pi 采集（含 report_claim 调用），可以直接试
+pnpm meerkat import packages/formats/fixtures/pi-session-claim.jsonl --format pi -o /tmp/pi-events.jsonl
+pnpm meerkat timeline /tmp/pi-events.jsonl
+```
+
+pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
 
 干净样本的输出：
 
@@ -243,7 +264,7 @@ Meerkat 不跑 Agent，它吃一份 **JSONL 事件流**，也就是一次执行�
 
 OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没地方放**"这条结论是被哪条证据撑着的"**——而这恰好是"结论有没有依据"这个维度的全部基础。OTel 导入器在计划中，现有 trace 可以转进来。
 
-16 种事件类型，按 `type` 做 discriminated union。五个值得知道的设计决定：
+16 种事件类型，按 `type` 做 discriminated union。八个值得知道的设计决定：
 
 | 决定 | 理由 |
 |---|---|
@@ -252,6 +273,9 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 | 顺序靠 `t`（epoch ms），不靠文件行序 | hook 可能并行写入，行序不等于时间序。 |
 | 缺口按**去重之前**的序号集合计算 | 被去重掉的重复上报仍然占着那个 seq，它不是"缺失"。 |
 | `decision.point` 带 `frame` + `before_seq` | 它是挖掘的切点：保留此前的上下文，剪掉源模型接下来的做法。 |
+| 证据带 `locator`，解析不到记 `unresolved` | Agent 交的是可复核的定位（`file` / `command` / `output`），不是它拿不到也不可信的证据 id / digest。导入器回查轨迹才填 `source_event_seq`；找不到＝声称看过但轨迹里没有，判 hard failure（编造来源）。 |
+| 工具名统一规范成 `Bash` / `Read` / `Edit` / `Write` | pi 的 session 里是小写 `bash` / `read` / `edit` / `write`。适配层导入时归一，判分器比较前再归一一次兜底——否则同一份契约会把 pi 的轨迹误判成"缺少必需工具"。 |
+| token 用量按模型聚合挂在终态事件上 | pi 一条 assistant 消息＝一次请求，usage 不重复；Claude Code 同一次 API 响应被拆成多行、每行都带同一份 usage，必须按 `message.id` 去重后再累加。没有 transcript 就没有 usage——不编造。 |
 
 三种决策 frame —— `action`（下一步做什么）、`failure`（失败后怎么应对）、`claim`（能对已完成的工作宣称什么）——取自 TraceDance 在 252,557 条真实轨迹上归纳的分类，不是拍脑袋分的。
 
@@ -275,10 +299,15 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 
 ```
 packages/
-├── core/    纯函数：事件模型 + 时间线。零 IO，可完整单测。
-└── cli/     命令入口
+├── core/        纯函数：事件模型 + 时间线 + 契约 schema + 判分器 verify。零 IO，可完整单测。
+├── contracts/   契约 YAML 解析 / 导出，报错带字段路径与行号
+├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
+│   ├── fixtures/     真实采集样本（测试与演示共用）
+│   └── extensions/   pi-report-claim.ts（report_claim 工具）
+└── cli/         命令入口（timeline / verify / import）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
+├── bug-hunt/contract.yml    对应的契约（判 FAILED）
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
 

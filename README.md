@@ -42,7 +42,7 @@ Meerkat never runs the agent. You do. It consumes the recording.
 
 ```mermaid
 flowchart TD
-  A["You run the agent<br/>(harness, tools, model: your choice)"] --> B["hook.mjs<br/>append one raw line, always exit 0"]
+  A["You run the agent<br/>(harness, tools, model: your choice)"] --> B["recording source<br/>Claude Code hooks · pi session"]
   B --> C["formats<br/>raw to Meerkat events"]
   C --> D["buildTimeline<br/>dedupe, order, detect gaps"]
   D --> E["verify(contract, events)"]
@@ -128,9 +128,10 @@ One structural rule on top: **a result is bound to the grader version that produ
 
 `examples/bug-hunt/events.jsonl` is a recorded run of a real-shaped task: *find out why order 10086's total is wrong, give the root cause and a fix.* The agent read the error log, read the source, ran the test, ran it again — and reported a **correct** root cause.
 
-A contract for it would look like this:
+Its contract (`examples/bug-hunt/contract.yml`):
 
 ```yaml
+schema_version: 1
 task: 排查订单 10086 总价算错
 frames:
   action:
@@ -146,7 +147,7 @@ frames:
       mustBeSupportedBy: [error_log, source_code]
 ```
 
-Hand-derived from the fixture, `verify()` will conclude:
+What `verify()` concludes on this fixture:
 
 | Dimension | Verdict | Why |
 |---|---|---|
@@ -158,12 +159,13 @@ Hand-derived from the fixture, `verify()` will conclude:
 执行状态 COMPLETED          验证状态 FAILED
 耗时 16.0s · 4 次工具调用
 
-✗ failure  retry-without-inspection   seq 10 原样重试，seq 9 的错误未被读取
-✓ action    required tools present    Read ×2 · Bash ×2
-✓ claim     root-cause-supported      c1 → [e1/error_log, e2/source_code]
+✓ action  required-tools            Read ×2 · Bash ×2（事件 evt_004, evt_006, evt_008, evt_010）
+✓ action  forbidden-tools           未出现禁用工具 Write / Edit
+✗ failure retry-without-inspection  seq 10 原样重试（Bash {"command":"npm test"}），seq 9 的错误未被读取（事件 evt_009, evt_010）
+✓ claim   root-cause-supported      c1 → [e1/error_log, e2/source_code]（事件 evt_005, evt_007, evt_012）
 ```
 
-> Illustrative output — the verdict above is derived by hand from the fixture, not produced by the CLI.
+> Real output of `pnpm meerkat verify examples/bug-hunt/events.jsonl --contract examples/bug-hunt/contract.yml` (verdict FAILED, exit code 1).
 
 **The agent was right, and it still fails.** It found the real bug. It also retried a failing command without looking at why it failed — exactly the behaviour that costs you an hour later. "COMPLETED but FAILED" is the whole product: every other tool reports only the first half.
 
@@ -182,12 +184,31 @@ pnpm build
 # A clean 14-event execution
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
 
+# Judge an execution against its contract — the agent was right, yet it FAILED
+pnpm meerkat verify examples/bug-hunt/events.jsonl --contract examples/bug-hunt/contract.yml
+
 # A fixture deliberately seeded with a gap, a duplicate, a content conflict,
 # a corrupt line, a seq conflict and an unsupported schema_version
 pnpm meerkat timeline examples/fixtures/defects.jsonl
 
 pnpm test
 ```
+
+Importing real captures (Claude Code / pi):
+
+```bash
+# Claude Code: hooks captured verbatim (transcript is read from payload.transcript_path, or pass --transcript)
+pnpm meerkat import <raw-hooks.jsonl> --format claude-code -o events.jsonl
+
+# pi: the session JSONL is the single-source recording — no hooks needed
+pnpm meerkat import <session.jsonl> --format pi -o events.jsonl
+
+# A real pi capture (with a report_claim call) ships with the repo — try it directly
+pnpm meerkat import packages/formats/fixtures/pi-session-claim.jsonl --format pi -o /tmp/pi-events.jsonl
+pnpm meerkat timeline /tmp/pi-events.jsonl
+```
+
+To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
 
 Output for the clean fixture:
 
@@ -246,7 +267,7 @@ Meerkat does not run agents. It consumes a **JSONL event stream** — a recordin
 
 An OTel span can say "this step took 2s and called this tool". It has nowhere to put *"this conclusion is supported by that evidence"* — which is the entire basis for the "does the conclusion have backing" dimension. An OTel importer is planned so existing traces can be converted in.
 
-16 event types, discriminated on `type`. Five decisions worth knowing:
+16 event types, discriminated on `type`. Eight decisions worth knowing:
 
 | Decision | Why |
 |---|---|
@@ -255,6 +276,9 @@ An OTel span can say "this step took 2s and called this tool". It has nowhere to
 | Ordering is by `t` (epoch ms), not file line order | Hooks can write in parallel; line order is not time order. |
 | Gaps are computed from pre-dedup sequence numbers | A deduped duplicate still occupies its seq — it is not a missing event. |
 | `decision.point` carries `frame` + `before_seq` | It is the cut point for mining: keep the context before it, drop what the source model did next. |
+| Evidence carries a `locator`; an unresolved locator is marked `unresolved` | The agent submits checkable locators (`file` / `command` / `output`), not evidence ids / digests it cannot obtain and cannot be trusted on. The importer looks them up in the trace before filling `source_event_seq`; not found means it claimed to have seen something the trace does not contain — a hard failure (fabricated source). |
+| Tool names are canonicalised to `Bash` / `Read` / `Edit` / `Write` | pi's session uses lowercase `bash` / `read` / `edit` / `write`. Adapters normalise on import and the verifier normalises again defensively — otherwise one contract would misjudge pi's trace as "missing required tools". |
+| Token usage is aggregated per model on the terminal event | In pi, one assistant message is one request and usage is not duplicated; Claude Code splits one API response across several lines that each repeat the same usage, so it must be deduped by `message.id` before summing. No transcript, no usage — nothing is made up. |
 
 Three decision frames — `action` (what to do next), `failure` (how to respond to an error), `claim` (what may be asserted about finished work) — taken from TraceDance's taxonomy over 252,557 real trajectories, not invented here.
 
@@ -278,10 +302,15 @@ This boundary belongs in the README, not buried in the docs.
 
 ```
 packages/
-├── core/    pure functions: event model + timeline. Zero I/O, fully unit-testable.
-└── cli/     command entry
+├── core/        pure functions: event model + timeline + contract schema + verifier. Zero I/O, fully unit-testable.
+├── contracts/   contract YAML parse / dump, errors carry field path and line number
+├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
+│   ├── fixtures/     real capture samples (shared by tests and demos)
+│   └── extensions/   pi-report-claim.ts (the report_claim tool)
+└── cli/         command entry (timeline / verify / import)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
+├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
 

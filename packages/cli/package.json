@@ -12,6 +12,8 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@meerkat/core": "workspace:*"
+    "@meerkat/contracts": "workspace:*",
+    "@meerkat/core": "workspace:*",
+    "@meerkat/formats": "workspace:*"
   }
 }

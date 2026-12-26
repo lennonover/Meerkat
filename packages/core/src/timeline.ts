@@ -84,7 +84,8 @@ export function idempotencyKey(e: Event): string {
  */
 const VOLATILE_FIELDS: ReadonlySet<string> = new Set(['event_id', 'seq', 't'])
 
-function stableStringify(value: unknown): string {
+/** 键排序后的稳定序列化。内容指纹与"相同输入"判定共用它，避免键序不同被当成不同内容。 */
+export function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
   const entries = Object.entries(value as Record<string, unknown>)

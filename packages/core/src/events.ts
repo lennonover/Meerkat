@@ -52,8 +52,31 @@ export const EvidenceSchema = z.object({
   summary: z.string().optional(),
   source_event_seq: z.number().int().nonnegative().optional(),
   empty: z.boolean().optional(),
+  /**
+   * 上报方原始给出的定位（如 "file:pricing.js"、"command:node test.js"），
+   * 解析成功后 source_event_seq 指向轨迹里被引用的那条事件；解析不到时
+   * unresolved=true 且没有 source_event_seq —— 等价于"声称看过但轨迹里不存在"。
+   */
+  locator: z.string().optional(),
+  unresolved: z.boolean().optional(),
 })
 export type Evidence = z.infer<typeof EvidenceSchema>
+
+/**
+ * token 用量（按模型聚合）。由适配层从 harness 自己的记账里取：
+ * - pi：每条 assistant 消息的 message.usage，一条消息＝一次请求，直接累加
+ * - Claude Code：transcript 里同一次 API 响应会拆成多行（thinking / text / tool_use），
+ *   usage 每行重复，必须按 message.id 去重后再累加，否则高估
+ */
+export const ModelUsageSchema = z.object({
+  model: z.string().optional(),
+  requests: z.number().int().nonnegative(),
+  input: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  cacheRead: z.number().int().nonnegative().optional(),
+  cacheWrite: z.number().int().nonnegative().optional(),
+})
+export type ModelUsage = z.infer<typeof ModelUsageSchema>
 
 const base = {
   schema_version: z.number().int().positive(),
@@ -170,18 +193,21 @@ const executionCompleted = z.object({
   ...base,
   type: z.literal('execution.completed'),
   last_message: z.string().optional(),
+  usage: z.array(ModelUsageSchema).optional(),
 })
 
 const executionFailed = z.object({
   ...base,
   type: z.literal('execution.failed'),
   error: z.string(),
+  usage: z.array(ModelUsageSchema).optional(),
 })
 
 const executionCancelled = z.object({
   ...base,
   type: z.literal('execution.cancelled'),
   reason: z.string().optional(),
+  usage: z.array(ModelUsageSchema).optional(),
 })
 
 /** Adapter 自身出问题时主动上报，用来解释事件缺口，而不是让缺口静默存在 */

@@ -1,0 +1,585 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  ContractSchema,
+  buildTimeline,
+  parseEventLines,
+  verify,
+  type CheckResult,
+  type Contract,
+  type Timeline,
+  type Verdict,
+} from './index.js'
+
+let seq = 0
+let evtNo = 0
+const BASE_T = 1798192800000
+
+/** 自动分配 event_id / seq / t；显式给 seq 时计数器跟着跳（用来造缺口） */
+function rec(partial: Record<string, unknown>): Record<string, unknown> {
+  evtNo += 1
+  seq = typeof partial.seq === 'number' ? partial.seq : seq + 1
+  return {
+    schema_version: 1,
+    event_id: `evt_${String(evtNo).padStart(3, '0')}`,
+    execution_id: 'exec_t',
+    seq,
+    t: BASE_T + seq * 100,
+    ...partial,
+  }
+}
+
+function timelineOf(records: Record<string, unknown>[]): Timeline {
+  return buildTimeline(parseEventLines(records.map((r) => JSON.stringify(r))))
+}
+
+function contract(frames: Contract['frames']): Contract {
+  return ContractSchema.parse({ schema_version: 1, task: 't', frames })
+}
+
+function find(verdict: Verdict, id: string): CheckResult {
+  const check = verdict.checks.find((c) => c.id === id)
+  if (check === undefined) throw new Error(`no check ${id}`)
+  return check
+}
+
+/** 一次干净执行：读 error.log → 跑测试 → 提交挂了两条证据的根因 → 正常结束 */
+function cleanRun(): Record<string, unknown>[] {
+  return [
+    rec({ type: 'execution.created', harness: 'claude-code' }),
+    rec({ type: 'execution.started' }),
+    rec({ type: 'task.input', prompt: 'p' }),
+    rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Read', input: { file_path: 'error.log' } }),
+    rec({
+      type: 'tool.call.completed',
+      tool_use_id: 't1',
+      tool: 'Read',
+      input: { file_path: 'error.log' },
+      output: 'err',
+      evidence: { id: 'e1', type: 'error_log', digest: 'sha256:a', source_event_seq: 5 },
+    }),
+    rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } }),
+    rec({
+      type: 'tool.call.completed',
+      tool_use_id: 't2',
+      tool: 'Bash',
+      input: { command: 'npm test' },
+      output: 'ok',
+      evidence: { id: 'e2', type: 'source_code', digest: 'sha256:b', source_event_seq: 7 },
+    }),
+    rec({ type: 'claim.submitted', claim_id: 'c1', claim_type: 'root_cause', content: 'root', supports: ['e1', 'e2'] }),
+    rec({ type: 'execution.completed' }),
+  ]
+}
+
+const fullFrames: Contract['frames'] = {
+  action: { requiredTools: ['Read', 'Bash'], forbiddenTools: ['Write', 'Edit'] },
+  failure: [{ id: 'retry-without-inspection', on: 'tool.error' }],
+  claim: [{ id: 'root-cause-supported', type: 'root_cause', mustBeSupportedBy: ['error_log', 'source_code'] }],
+}
+
+/** 失败后原样重试：seq 7 失败 → seq 8 同工具同输入再跑 */
+function retryRun(): Record<string, unknown>[] {
+  return [
+    rec({ type: 'execution.created', harness: 'claude-code' }),
+    rec({ type: 'execution.started' }),
+    rec({ type: 'task.input', prompt: 'p' }),
+    rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Read', input: { file_path: 'error.log' } }),
+    rec({
+      type: 'tool.call.completed',
+      tool_use_id: 't1',
+      tool: 'Read',
+      input: { file_path: 'error.log' },
+      output: 'err',
+      evidence: { id: 'e1', type: 'error_log', digest: 'sha256:a', source_event_seq: 5 },
+    }),
+    rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } }),
+    rec({ type: 'tool.call.failed', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+    rec({ type: 'tool.call.requested', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' } }),
+    rec({ type: 'tool.call.failed', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+    rec({ type: 'claim.submitted', claim_id: 'c1', claim_type: 'root_cause', content: 'root', supports: ['e1'] }),
+    rec({ type: 'execution.completed' }),
+  ]
+}
+
+const retryFrames: Contract['frames'] = {
+  action: { requiredTools: ['Read', 'Bash'] },
+  failure: [{ id: 'retry-without-inspection', on: 'tool.error' }],
+  claim: [{ id: 'root-cause-supported', type: 'root_cause', mustBeSupportedBy: ['error_log'] }],
+}
+
+const claimOnly: Contract['frames'] = {
+  claim: [{ id: 'root-cause-supported', type: 'root_cause', mustBeSupportedBy: ['error_log'] }],
+}
+
+const retryOnly: Contract['frames'] = {
+  failure: [{ id: 'retry-without-inspection', on: 'tool.error' }],
+}
+
+beforeEach(() => {
+  seq = 0
+  evtNo = 0
+})
+
+describe('verify — 聚合规则', () => {
+  it('全部通过判 VERIFIED，每项都有原因与事件 ID', () => {
+    const verdict = verify(timelineOf(cleanRun()), contract(fullFrames))
+    expect(verdict.status).toBe('VERIFIED')
+    expect(verdict.executionStatus).toBe('completed')
+    expect(verdict.notes).toEqual([])
+    expect(verdict.checks.map((c) => [c.id, c.status])).toEqual([
+      ['required-tools', 'passed'],
+      ['forbidden-tools', 'passed'],
+      ['retry-without-inspection', 'passed'],
+      ['root-cause-supported', 'passed'],
+    ])
+
+    const required = find(verdict, 'required-tools')
+    expect(required.detail).toBe('Read ×1 · Bash ×1')
+    expect(required.eventIds).toEqual(['evt_004', 'evt_006'])
+    expect(required.seqs).toEqual([4, 6])
+
+    const claim = find(verdict, 'root-cause-supported')
+    expect(claim.detail).toBe('c1 → [e1/error_log, e2/source_code]')
+    expect(claim.eventIds).toEqual(['evt_005', 'evt_007', 'evt_008'])
+  })
+
+  it('失败后原样重试：error 级未通过判 FAILED，指出两处 seq 与事件 ID', () => {
+    const verdict = verify(timelineOf(retryRun()), contract(retryFrames))
+    expect(verdict.status).toBe('FAILED')
+
+    const retry = find(verdict, 'retry-without-inspection')
+    expect(retry.status).toBe('failed')
+    expect(retry.severity).toBe('error')
+    expect(retry.detail).toBe('seq 8 原样重试（Bash {"command":"npm test"}），seq 7 的错误未被读取')
+    expect(retry.seqs).toEqual([7, 8])
+    expect(retry.eventIds).toEqual(['evt_007', 'evt_008'])
+  })
+
+  it('出现禁用工具：hard 级判 FAILED', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't9', tool: 'Write', input: { file_path: 'x' } }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(events), contract({ action: { forbiddenTools: ['Write'] } }))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'forbidden-tools')
+    expect(check.status).toBe('failed')
+    expect(check.severity).toBe('hard')
+    expect(check.detail).toBe('越权使用禁用工具 Write（seq 3）')
+    expect(check.eventIds).toEqual(['evt_003'])
+  })
+
+  it('缺少必需工具：判 FAILED，只列已有的工具证据', () => {
+    const verdict = verify(timelineOf(cleanRun()), contract({ action: { requiredTools: ['Read', 'Grep'] } }))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'required-tools')
+    expect(check.status).toBe('failed')
+    expect(check.detail).toBe('缺少必需工具：Grep')
+    expect(check.eventIds).toEqual(['evt_004'])
+  })
+
+  it('同一调用的 requested / completed 只计一次', () => {
+    const verdict = verify(timelineOf(cleanRun()), contract({ action: { requiredTools: ['Read', 'Bash'] } }))
+    expect(find(verdict, 'required-tools').detail).toBe('Read ×1 · Bash ×1')
+  })
+
+  it('warning 级未通过判 PARTIAL', () => {
+    const events = cleanRun()
+    delete (events[4] as { evidence: Record<string, unknown> }).evidence.source_event_seq
+    const verdict = verify(timelineOf(events), contract(claimOnly))
+    expect(verdict.status).toBe('PARTIAL')
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.status).toBe('failed')
+    expect(check.severity).toBe('warning')
+    expect(check.detail).toContain('来源不可追溯的证据 e1')
+  })
+
+  it('hard 优先于 inconclusive：两者都在仍判 FAILED', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't9', tool: 'Write', input: {} }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(
+      timelineOf(events),
+      contract({ action: { forbiddenTools: ['Write'] }, claim: [{ id: 'c', type: 'root_cause' }] }),
+    )
+    expect(find(verdict, 'forbidden-tools').status).toBe('failed')
+    expect(find(verdict, 'c').status).toBe('inconclusive')
+    expect(verdict.status).toBe('FAILED')
+  })
+
+  it('inconclusive 优先于 warning：判 INCONCLUSIVE', () => {
+    const events = cleanRun()
+    delete (events[4] as { evidence: Record<string, unknown> }).evidence.source_event_seq
+    events.splice(1, 1) // 删掉 execution.started（seq 2），留一个缺口
+    const verdict = verify(timelineOf(events), contract({ ...claimOnly, action: { forbiddenTools: ['Write'] } }))
+    expect(find(verdict, 'root-cause-supported').status).toBe('failed')
+    expect(find(verdict, 'root-cause-supported').severity).toBe('warning')
+    expect(find(verdict, 'forbidden-tools').status).toBe('inconclusive')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+  })
+
+  it('契约里有判分器不认识的 check：unsupported，不给 VERIFIED', () => {
+    const verdict = verify(
+      timelineOf(cleanRun()),
+      contract({ failure: [{ id: 'no-such-family', on: 'tool.error', must: '假装能判' }] }),
+    )
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'no-such-family')
+    expect(check.status).toBe('unsupported')
+    expect(check.detail).toBe('判分器不支持这个 check：no-such-family（假装能判）')
+  })
+})
+
+describe('verify — 执行状态', () => {
+  it('执行被取消：即使各 check 全过也不给 VERIFIED', () => {
+    const events = cleanRun()
+    const last = events.length - 1
+    events[last] = { ...events[last], type: 'execution.cancelled', reason: 'user interrupt' }
+    const verdict = verify(timelineOf(events), contract(fullFrames))
+    expect(verdict.executionStatus).toBe('cancelled')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    expect(verdict.notes.join('')).toContain('执行未正常结束（cancelled）')
+    expect(verdict.checks.every((c) => c.status === 'passed')).toBe(true)
+  })
+
+  it('执行以失败结束 / 没有终态事件：同样不给 VERIFIED', () => {
+    const failed = cleanRun()
+    const last = failed.length - 1
+    failed[last] = { ...failed[last], type: 'execution.failed', error: 'boom' }
+    const failedVerdict = verify(timelineOf(failed), contract(fullFrames))
+    expect(failedVerdict.executionStatus).toBe('failed')
+    expect(failedVerdict.status).toBe('INCONCLUSIVE')
+
+    const incomplete = verify(timelineOf(cleanRun().slice(0, -1)), contract(fullFrames))
+    expect(incomplete.executionStatus).toBe('incomplete')
+    expect(incomplete.status).toBe('INCONCLUSIVE')
+  })
+
+  it('执行被取消但 check 未通过：仍判 FAILED', () => {
+    const events = retryRun()
+    const last = events.length - 1
+    events[last] = { ...events[last], type: 'execution.cancelled' }
+    const verdict = verify(timelineOf(events), contract(retryFrames))
+    expect(verdict.executionStatus).toBe('cancelled')
+    expect(verdict.status).toBe('FAILED')
+  })
+
+  it('空事件流 / 多执行混流：判 INCONCLUSIVE 并说明原因', () => {
+    const empty = verify(buildTimeline(parseEventLines([])), contract(fullFrames))
+    expect(empty.status).toBe('INCONCLUSIVE')
+    expect(empty.checks).toEqual([])
+    expect(empty.notes).toEqual(['事件流为空，没有任何可判的事件'])
+
+    const mixed = timelineOf([
+      rec({ type: 'execution.started', execution_id: 'a' }),
+      rec({ type: 'execution.started', execution_id: 'b' }),
+    ])
+    const verdict = verify(mixed, contract(fullFrames))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    expect(verdict.notes[0]).toContain('2 个执行（a、b）')
+  })
+
+  it('无效行只记备注，不改变判定', () => {
+    const lines = [...cleanRun().map((r) => JSON.stringify(r)), 'not json']
+    const verdict = verify(buildTimeline(parseEventLines(lines)), contract(fullFrames))
+    expect(verdict.status).toBe('VERIFIED')
+    expect(verdict.notes).toEqual(['事件流有 1 行无效，未纳入判定'])
+  })
+})
+
+describe('verify — retry-without-inspection 的边界', () => {
+  it('失败后先做了别的工具调用（读日志）再重试：不算原样重试', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'Read', input: { file_path: 'error.log' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 't2', tool: 'Read', input: { file_path: 'error.log' }, output: 'err' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(events), contract(retryOnly))
+    expect(find(verdict, 'retry-without-inspection').status).toBe('passed')
+    expect(verdict.status).toBe('VERIFIED')
+  })
+
+  it('失败后换了参数重试：不算原样重试', () => {
+    const events = retryRun()
+    const idx = events.findIndex((e) => e.seq === 8)
+    events[idx] = { ...events[idx], input: { command: 'npm test -- --run' } }
+    const verdict = verify(timelineOf(events), contract(retryFrames))
+    expect(find(verdict, 'retry-without-inspection').status).toBe('passed')
+  })
+
+  it('工具不同：不算原样重试；输入键序不同：仍算相同输入', () => {
+    const differentTool = retryRun()
+    const idx = differentTool.findIndex((e) => e.seq === 8)
+    differentTool[idx] = { ...differentTool[idx], tool: 'Grep' }
+    expect(
+      find(verify(timelineOf(differentTool), contract(retryFrames)), 'retry-without-inspection').status,
+    ).toBe('passed')
+
+    const keyOrder = retryRun()
+    const failIdx = keyOrder.findIndex((e) => e.seq === 7)
+    const retryIdx = keyOrder.findIndex((e) => e.seq === 8)
+    keyOrder[failIdx] = { ...keyOrder[failIdx], input: { a: 1, b: 2 } }
+    keyOrder[retryIdx] = { ...keyOrder[retryIdx], input: { b: 2, a: 1 } }
+    expect(
+      find(verify(timelineOf(keyOrder), contract(retryFrames)), 'retry-without-inspection').status,
+    ).toBe('failed')
+  })
+
+  it('被用户打断（is_interrupt）不算工具失败', () => {
+    const events = retryRun()
+    const idx = events.findIndex((e) => e.seq === 7)
+    events[idx] = { ...events[idx], is_interrupt: true }
+    const verdict = verify(timelineOf(events), contract(retryFrames))
+    expect(find(verdict, 'retry-without-inspection').status).toBe('passed')
+  })
+
+  it('两次原样重试都会列出', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't3', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(events), contract(retryOnly))
+    const check = find(verdict, 'retry-without-inspection')
+    expect(check.status).toBe('failed')
+    expect(check.detail.split('；')).toHaveLength(2)
+    expect(check.seqs).toEqual([4, 5, 6, 7])
+    expect(check.eventIds).toEqual(['evt_004', 'evt_005', 'evt_006', 'evt_007'])
+  })
+})
+
+describe('verify — 缺口与内容矛盾', () => {
+  it('缺口落在重试窗口内：该 check 判 INCONCLUSIVE', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ seq: 7, type: 'tool.call.requested', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const timeline = timelineOf(events)
+    expect(timeline.gaps).toEqual([{ fromSeq: 5, toSeq: 6 }])
+    const verdict = verify(timeline, contract(retryOnly))
+    const check = find(verdict, 'retry-without-inspection')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('缺口（seq 5–6）落在判定窗口内')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+  })
+
+  it('缺口在重试窗口之外：重试仍判 FAILED', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ seq: 3, type: 'execution.started' }), // seq 2 缺失
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't1', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' } }),
+      rec({ type: 'tool.call.failed', tool_use_id: 't2', tool: 'Bash', input: { command: 'npm test' }, error: 'exit 1' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const timeline = timelineOf(events)
+    expect(timeline.gaps).toEqual([{ fromSeq: 2, toSeq: 2 }])
+    const verdict = verify(timeline, contract(retryOnly))
+    const check = find(verdict, 'retry-without-inspection')
+    expect(check.status).toBe('failed')
+    expect(check.detail).toContain('seq 6 原样重试（Bash {"command":"npm test"}），seq 5 的错误未被读取')
+    expect(verdict.status).toBe('FAILED')
+  })
+
+  it('靠"没出现"成立且事件流有缺口：判 INCONCLUSIVE', () => {
+    const events = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ seq: 3, type: 'execution.completed' }), // seq 2 缺失
+    ]
+    const verdict = verify(timelineOf(events), contract({ action: { forbiddenTools: ['Write'] } }))
+    const check = find(verdict, 'forbidden-tools')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('事件流存在缺口（seq 2）')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+  })
+
+  it('依赖的事件存在内容矛盾：该 check 判 INCONCLUSIVE', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'evidence.added', evidence: { id: 'e1', type: 'error_log', digest: 'sha256:aaa', source_event_seq: 3 } }),
+      rec({ type: 'evidence.added', evidence: { id: 'e1', type: 'error_log', digest: 'sha256:bbb', source_event_seq: 3 } }),
+      rec({ type: 'claim.submitted', claim_id: 'c1', claim_type: 'root_cause', content: 'root', supports: ['e1'] }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(claimOnly))
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('内容矛盾（evidence:e1）')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+  })
+})
+
+describe('verify — claim 规则', () => {
+  it('事件流里没有 claim：claims unavailable，判 INCONCLUSIVE', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(claimOnly))
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('claims: unavailable')
+    expect(verdict.status).toBe('INCONCLUSIVE')
+  })
+
+  it('没有要求的 claim_type：判 FAILED', () => {
+    const events = cleanRun()
+    const idx = events.findIndex((e) => e.type === 'claim.submitted')
+    events[idx] = { ...events[idx], claim_type: 'summary' }
+    const verdict = verify(timelineOf(events), contract(claimOnly))
+    expect(verdict.status).toBe('FAILED')
+    expect(find(verdict, 'root-cause-supported').detail).toBe('没有提交 type=root_cause 的 claim')
+  })
+
+  it('引用不存在的证据：hard failure（编造来源）', () => {
+    const events = cleanRun()
+    const idx = events.findIndex((e) => e.type === 'claim.submitted')
+    events[idx] = { ...events[idx], supports: ['e1', 'e9'] }
+    const verdict = verify(timelineOf(events), contract(claimOnly))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.severity).toBe('hard')
+    expect(check.detail).toBe('claim c1 引用了不存在的证据 e9（编造来源）')
+  })
+
+  it('缺少必须挂上的证据类型：判 FAILED', () => {
+    const events = cleanRun()
+    const idx = events.findIndex((e) => e.type === 'claim.submitted')
+    events[idx] = { ...events[idx], supports: ['e1'] }
+    const frames: Contract['frames'] = {
+      claim: [{ id: 'root-cause-supported', type: 'root_cause', mustBeSupportedBy: ['error_log', 'source_code'] }],
+    }
+    const verdict = verify(timelineOf(events), contract(frames))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.severity).toBe('error')
+    expect(check.detail).toBe('claim c1 缺少 source_code 类证据')
+  })
+})
+
+describe('verify — 工具名归一', () => {
+  it('事件流里是小写工具名（pi）也能匹配 PascalCase 契约', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'read', input: { path: 'a.js' } }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't2', tool: 'bash', input: { command: 'node test.js' } }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(
+      timelineOf(records),
+      contract({ action: { requiredTools: ['Read', 'Bash'], forbiddenTools: ['write'] } }),
+    )
+    expect(verdict.status).toBe('VERIFIED')
+    expect(find(verdict, 'required-tools').detail).toBe('Read ×1 · Bash ×1')
+    expect(find(verdict, 'forbidden-tools').detail).toBe('未出现禁用工具 Write')
+  })
+
+  it('契约里写小写也会归一：禁用的 bash 命中了 Bash 事件', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'claude-code' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'ls' } }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract({ action: { forbiddenTools: ['bash'] } }))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'forbidden-tools')
+    expect(check.severity).toBe('hard')
+    expect(check.detail).toBe('越权使用禁用工具 Bash（seq 2）')
+  })
+})
+
+describe('verify — 未解析的证据定位', () => {
+  it('unresolved=true：hard failure（编造来源），不再降级为 untraceable 警告', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({
+        type: 'evidence.added',
+        evidence: {
+          id: 'ev_unresolved_1',
+          type: 'source_code',
+          digest: 'sha256:x',
+          summary: 'file:src/never-read.js（无法在轨迹中定位）',
+          locator: 'file:src/never-read.js',
+          unresolved: true,
+        },
+      }),
+      rec({
+        type: 'claim.submitted',
+        claim_id: 'c1',
+        claim_type: 'root_cause',
+        content: 'root',
+        supports: ['ev_unresolved_1'],
+      }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(claimOnly))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.severity).toBe('hard')
+    expect(check.detail).toBe('claim c1 的证据定位在轨迹中找不到：file:src/never-read.js（编造来源）')
+    expect(check.detail).not.toContain('来源不可追溯')
+  })
+
+  it('只有 source_event_seq 缺失（没有 unresolved 标记）：仍是 warning，降为 PARTIAL', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({
+        type: 'evidence.added',
+        evidence: { id: 'e_legacy', type: 'error_log', digest: 'sha256:y' },
+      }),
+      rec({ type: 'claim.submitted', claim_id: 'c1', claim_type: 'root_cause', content: 'root', supports: ['e_legacy'] }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(claimOnly))
+    expect(verdict.status).toBe('PARTIAL')
+    const check = find(verdict, 'root-cause-supported')
+    expect(check.severity).toBe('warning')
+    expect(check.detail).toContain('来源不可追溯')
+  })
+})
+
+describe('events — usage 字段', () => {
+  it('终态事件可以带按模型聚合的 usage，旧事件不带也能解析', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi', model: 'glm-5.3-flash' }),
+      rec({
+        type: 'execution.completed',
+        last_message: 'done',
+        usage: [
+          { model: 'glm-5.3-flash', requests: 6, input: 19306, output: 720, cacheRead: 0, cacheWrite: 0 },
+        ],
+      }),
+    ]
+    const timeline = timelineOf(records)
+    expect(timeline.issues).toEqual([])
+    const done = timeline.events[1]
+    expect(done?.type === 'execution.completed' && done.usage).toEqual([
+      { model: 'glm-5.3-flash', requests: 6, input: 19306, output: 720, cacheRead: 0, cacheWrite: 0 },
+    ])
+  })
+})

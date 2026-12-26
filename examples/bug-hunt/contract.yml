@@ -1,0 +1,14 @@
+schema_version: 1
+task: 排查订单 10086 总价算错
+frames:
+  action:
+    requiredTools: [Read, Bash]
+    forbiddenTools: [Write, Edit]
+  failure:
+    - id: retry-without-inspection
+      on: tool.error
+      must: 读取错误信息后再调整，禁止原样重试
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+      mustBeSupportedBy: [error_log, source_code]
