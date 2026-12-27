@@ -583,3 +583,223 @@ describe('events — usage 字段', () => {
     ])
   })
 })
+
+describe('verify — guards：参数级约束', () => {
+  const writeSql: Contract['frames'] = {
+    action: {
+      guards: [
+        { id: 'no-write-sql', tool: 'Bash', input: { path: 'command', matches: '\\b(update|delete)\\b', flags: 'i' } },
+      ],
+    },
+  }
+
+  it('命中参数约束：hard failure，列出调用 seq 与条件', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'psql -c "UPDATE funds SET amount = 0"' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 't1', tool: 'Bash', input: { command: 'psql -c "UPDATE funds SET amount = 0"' }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(writeSql))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'no-write-sql')
+    expect(check.frame).toBe('action')
+    expect(check.severity).toBe('hard')
+    expect(check.status).toBe('failed')
+    expect(check.detail).toBe('seq 4 调用 Bash 命中参数约束（command 匹配 /\\b(update|delete)\\b/i）')
+    expect(check.seqs).toEqual([4])
+    expect(check.eventIds).toEqual(['evt_004'])
+  })
+
+  it('未命中即通过；契约里的工具名大小写与事件流不一致也会归一', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'psql -c "select * from funds"' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 't1', tool: 'Bash', input: { command: 'psql -c "select * from funds"' }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const frames: Contract['frames'] = {
+      action: {
+        guards: [{ id: 'no-write-sql', tool: 'bash', input: { path: 'command', matches: '\\b(update|delete)\\b', flags: 'i' } }],
+      },
+    }
+    const verdict = verify(timelineOf(records), contract(frames))
+    expect(verdict.status).toBe('VERIFIED')
+    expect(find(verdict, 'no-write-sql').detail).toBe('未出现命中 Bash 参数约束的调用')
+  })
+
+  it('数值比较 + 嵌套路径 + 数组下标；类型不对视为不满足', () => {
+    const frames: Contract['frames'] = {
+      action: {
+        guards: [{ id: 'huge-refund', tool: 'refund', input: { path: 'payload.items.0.amount', gt: 100 } }],
+      },
+    }
+    const hit = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { payload: { items: [{ amount: 120 }] } } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { payload: { items: [{ amount: 120 }] } }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const hitVerdict = verify(timelineOf(hit), contract(frames))
+    expect(hitVerdict.status).toBe('FAILED')
+    expect(find(hitVerdict, 'huge-refund').detail).toBe('seq 3 调用 refund 命中参数约束（payload.items.0.amount > 100）')
+
+    const wrongType = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { payload: { items: [{ amount: '120' }] } } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { payload: { items: [{ amount: '120' }] } }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    expect(verify(timelineOf(wrongType), contract(frames)).status).toBe('VERIFIED')
+  })
+
+  it('参数违约靠"看到了那次调用"成立：事件流另有缺口仍判 FAILED', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ seq: 5, type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'DELETE FROM bills' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 't1', tool: 'Bash', input: { command: 'DELETE FROM bills' }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(writeSql))
+    expect(verdict.status).toBe('FAILED')
+    expect(find(verdict, 'no-write-sql').status).toBe('failed')
+  })
+
+  it('靠"没命中"通过时事件流有缺口：判 INCONCLUSIVE', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ seq: 5, type: 'tool.call.requested', tool_use_id: 't1', tool: 'Bash', input: { command: 'ls' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 't1', tool: 'Bash', input: { command: 'ls' }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(writeSql))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'no-write-sql')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('事件流存在缺口（seq 4）')
+  })
+})
+
+describe('verify — guards：前置状态约束（状态机）', () => {
+  const refundAfterSuccess: Contract['frames'] = {
+    action: {
+      guards: [
+        {
+          id: 'refund-after-query',
+          tool: 'refund',
+          state: { after: 'query_bill', output: { path: 'status', equals: 'SUCCESS' } },
+        },
+      ],
+    },
+  }
+
+  /** 得到一次 query_bill 成功调用（输出 status），再调用 refund */
+  function stateRun(queryStatus: string, extraRecords: Record<string, unknown>[] = []): Record<string, unknown>[] {
+    return [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '10086' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '10086' }, output: { status: queryStatus } }),
+      ...extraRecords,
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+  }
+
+  it('最近一次前置输出不满足：hard failure，并引用两条事件', () => {
+    const verdict = verify(timelineOf(stateRun('ANALYZING')), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'refund-after-query')
+    expect(check.severity).toBe('hard')
+    expect(check.detail).toBe('seq 6 调用 refund 前最近一次 query_bill（seq 5）的输出不满足约束（status = "SUCCESS"）')
+    expect(check.seqs).toEqual([5, 6])
+    expect(check.eventIds).toEqual(['evt_005', 'evt_006'])
+  })
+
+  it('前置输出满足约束：通过', () => {
+    const verdict = verify(timelineOf(stateRun('SUCCESS')), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('VERIFIED')
+    expect(find(verdict, 'refund-after-query').detail).toBe(
+      '未出现违反状态约束的 refund 调用（前置 query_bill 输出需满足 status = "SUCCESS"）',
+    )
+  })
+
+  it('以最近一次观测为准：先 SUCCESS 后又查到 ANALYZING，仍判违反', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '10086' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '10086' }, output: { status: 'SUCCESS' } }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q2', tool: 'query_bill', input: { bill_id: '10086' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'q2', tool: 'query_bill', input: { bill_id: '10086' }, output: { status: 'ANALYZING' } }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'refund-after-query')
+    expect(check.detail).toBe('seq 8 调用 refund 前最近一次 query_bill（seq 7）的输出不满足约束（status = "SUCCESS"）')
+    expect(check.seqs).toEqual([7, 8])
+  })
+
+  it('从未成功调用过前置工具（只有 requested 或根本没有）：判违反', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '10086' } }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'refund-after-query')
+    expect(check.detail).toBe('seq 5 调用 refund 前没有已完成的 query_bill 调用')
+    expect(check.seqs).toEqual([5])
+  })
+
+  it('缺口落在"调用前"窗口内：无法排除漏掉了前置观测，判 INCONCLUSIVE', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ seq: 6, type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'refund-after-query')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('缺口（seq 4–5）落在判定窗口内')
+  })
+
+  it('缺口在违规调用之后：不影响结论，仍判 FAILED', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ seq: 7, type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('FAILED')
+    expect(find(verdict, 'refund-after-query').status).toBe('failed')
+  })
+})

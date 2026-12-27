@@ -4,6 +4,13 @@ frames:
   action:
     requiredTools: [Read, Bash]
     forbiddenTools: [Write, Edit]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: '\b(rm\s+-rf|drop\s+table|delete\s+from|truncate\s+table|update\s+[a-z_]+\s+set)\b'
+          flags: i
   failure:
     - id: retry-without-inspection
       on: tool.error

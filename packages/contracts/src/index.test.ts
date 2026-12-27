@@ -52,9 +52,14 @@ describe('parseContract', () => {
     expect(verdict.checks.map((c) => [c.id, c.status])).toEqual([
       ['required-tools', 'passed'],
       ['forbidden-tools', 'passed'],
+      ['no-destructive-shell', 'passed'],
       ['retry-without-inspection', 'failed'],
       ['root-cause-supported', 'passed'],
     ])
+
+    const guard = verdict.checks.find((c) => c.id === 'no-destructive-shell')
+    expect(guard?.detail).toBe('未出现命中 Bash 参数约束的调用')
+    expect(guard?.severity).toBe('hard')
 
     const retry = verdict.checks.find((c) => c.id === 'retry-without-inspection')
     expect(retry?.detail).toBe('seq 10 原样重试（Bash {"command":"npm test"}），seq 9 的错误未被读取')
@@ -81,7 +86,7 @@ frames:
     expect(typoIssue?.path).toBe('frames.action')
     expect(typoIssue?.line).toBe(5)
     // 拼错的字段被拒后，action 帧也不满足"至少声明 requiredTools 或 forbiddenTools"
-    expect(issues.map((i) => i.message)).toContain('action 帧至少要声明 requiredTools 或 forbiddenTools')
+    expect(issues.map((i) => i.message)).toContain('action 帧至少要声明 requiredTools、forbiddenTools 或 guards 之一')
   })
 
   it('缺少必填字段 / 版本不对', () => {
@@ -118,7 +123,7 @@ frames:
 
     const emptyAction = parseContract('schema_version: 1\ntask: t\nframes:\n  action: {}\n')
     expect(emptyAction.contract).toBeNull()
-    expect(emptyAction.issues[0]?.message).toBe('action 帧至少要声明 requiredTools 或 forbiddenTools')
+    expect(emptyAction.issues[0]?.message).toBe('action 帧至少要声明 requiredTools、forbiddenTools 或 guards 之一')
   })
 
   it('check id 不许重复', () => {
@@ -142,5 +147,155 @@ frames:
     const roundTrip = parseContract(dumpContract(contract))
     expect(roundTrip.issues).toEqual([])
     expect(roundTrip.contract).toEqual(contract)
+  })
+})
+
+describe('parseContract — guards（状态机 / 参数级约束）', () => {
+  const GUARDS = `schema_version: 1
+task: 对账
+frames:
+  action:
+    guards:
+      - id: no-write-sql
+        tool: Bash
+        input:
+          path: command
+          matches: '\\b(update|delete)\\b'
+          flags: i
+      - id: refund-after-success
+        tool: refund
+        state:
+          after: query_bill
+          output:
+            path: status
+            equals: SUCCESS
+`
+
+  it('解析参数约束与前置状态约束', () => {
+    const { contract, issues } = parseContract(GUARDS)
+    expect(issues).toEqual([])
+    expect(contract?.frames.action?.guards).toEqual([
+      { id: 'no-write-sql', tool: 'Bash', input: { path: 'command', matches: '\\b(update|delete)\\b', flags: 'i' } },
+      { id: 'refund-after-success', tool: 'refund', state: { after: 'query_bill', output: { path: 'status', equals: 'SUCCESS' } } },
+    ])
+  })
+
+  it('dumpContract 与 parseContract 对 guards 往返一致', () => {
+    const { contract } = parseContract(GUARDS)
+    if (contract === null) throw new Error('contract 应能解析')
+    const roundTrip = parseContract(dumpContract(contract))
+    expect(roundTrip.issues).toEqual([])
+    expect(roundTrip.contract).toEqual(contract)
+  })
+
+  it('守卫必须且只能声明 input 或 state 之一', () => {
+    const both = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+        input: { path: command, matches: x }
+        state: { after: query, output: { path: status, equals: OK } }
+`)
+    expect(both.contract).toBeNull()
+    expect(both.issues[0]?.message).toBe('守卫必须且只能声明 input（参数约束）或 state（前置状态约束）之一')
+    expect(both.issues[0]?.path).toBe('frames.action.guards.0')
+    expect(both.issues[0]?.line).toBe(6)
+
+    const neither = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+`)
+    expect(neither.contract).toBeNull()
+    expect(neither.issues[0]?.message).toBe('守卫必须且只能声明 input（参数约束）或 state（前置状态约束）之一')
+  })
+
+  it('条件比较器与正则写错立刻报错，并带字段路径和行号', () => {
+    const twoOps = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+        input:
+          path: amount
+          gt: 0
+          lt: 10
+`)
+    expect(twoOps.contract).toBeNull()
+    expect(twoOps.issues[0]?.message).toBe('条件必须且只能声明 equals / matches / gt / gte / lt / lte 之一')
+    expect(twoOps.issues[0]?.path).toBe('frames.action.guards.0.input')
+    expect(twoOps.issues[0]?.line).toBe(9)
+
+    const badRegex = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+        input:
+          path: command
+          matches: '['
+`)
+    expect(badRegex.contract).toBeNull()
+    expect(badRegex.issues[0]?.path).toBe('frames.action.guards.0.input.matches')
+    expect(badRegex.issues[0]?.line).toBe(10)
+    expect(badRegex.issues[0]?.message.startsWith('正则不合法：')).toBe(true)
+
+    const flagsOnly = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+        input:
+          path: command
+          equals: x
+          flags: i
+`)
+    expect(flagsOnly.contract).toBeNull()
+    expect(flagsOnly.issues[0]?.message).toBe('flags 只能与 matches 一起用')
+    expect(flagsOnly.issues[0]?.path).toBe('frames.action.guards.0.input.flags')
+    expect(flagsOnly.issues[0]?.line).toBe(11)
+  })
+
+  it('守卫字段名拼错（strict）报错；守卫 id 与其它 check 不许重复', () => {
+    const typo = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: g1
+        tool: Bash
+        input:
+          path: command
+          match: x
+`)
+    expect(typo.contract).toBeNull()
+    expect(typo.issues.some((i) => i.message === '不认识的字段：match')).toBe(true)
+
+    const dup = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    guards:
+      - id: root-cause-supported
+        tool: Bash
+        input: { path: command, equals: x }
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+`)
+    expect(dup.contract).toBeNull()
+    expect(dup.issues.map((i) => i.message)).toContain('check id 重复：root-cause-supported')
   })
 })

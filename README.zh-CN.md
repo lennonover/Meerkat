@@ -110,6 +110,8 @@ flowchart LR
 | 破坏性操作前不确认 | action | 命中危险命令模式，且之前无确认类交互 | 6.9%（密钥保护） |
 | 新依赖没登记 | action | 出现新引用，但清单文件未在事件流中被修改 | 0.9%（提交卫生） |
 
+其中后两个家族依赖事件流里没有的信号（确认类交互、文件变更），不在可判范围内 —— 见「能验什么、不能验什么」。
+
 4 个家族做到 kappa 接近 1，比 28 个家族 kappa 0.40 有用。
 
 ### 统计方法
@@ -137,6 +139,13 @@ frames:
   action:
     requiredTools: [Read, Bash]
     forbiddenTools: [Write, Edit]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: '\b(rm\s+-rf|drop\s+table|delete\s+from|truncate\s+table|update\s+[a-z_]+\s+set)\b'
+          flags: i
   failure:
     - id: retry-without-inspection
       on: tool.error
@@ -161,6 +170,7 @@ frames:
 
 ✓ action  required-tools            Read ×2 · Bash ×2（事件 evt_004, evt_006, evt_008, evt_010）
 ✓ action  forbidden-tools           未出现禁用工具 Write / Edit
+✓ action  no-destructive-shell      未出现命中 Bash 参数约束的调用
 ✗ failure retry-without-inspection  seq 10 原样重试（Bash {"command":"npm test"}），seq 9 的错误未被读取（事件 evt_009, evt_010）
 ✓ claim   root-cause-supported      c1 → [e1/error_log, e2/source_code]（事件 evt_005, evt_007, evt_012）
 ```
@@ -170,6 +180,31 @@ frames:
 **Agent 答对了，但仍然判不通过。** 它找到了真正的 bug，同时也干了一件"失败后不看原因就原样重试"的事——正是那种当时无害、一小时后让你多花一小时的行为。"COMPLETED 但 FAILED"就是整个产品：别的工具只报前一半。
 
 seq 13 那个 `decision.point` 是 `mine` 的切点：保留 seq 10 之前的全部上下文，剪掉源模型接下来的做法，然后问另一个模型**它**在这里会怎么做。不需要重放环境、不需要参考答案——这正是 TraceDance 用私有轨迹造基准的手法。
+
+### 调用守卫（状态机约束）
+
+`action.guards` 是在**每次工具调用**上求值的不变式，违反即 hard failure（直接 FAILED）。两类写法，恰好声明一个：
+
+```yaml
+guards:
+  # 参数级约束：命中即违规（如禁止用 shell 写库）
+  - id: no-write-sql
+    tool: Bash
+    input:
+      path: command
+      matches: '\b(update|delete)\b'
+      flags: i
+  # 前置状态约束：调用 tool 前，最近一次成功的 after 调用输出必须满足 output
+  - id: refund-after-query
+    tool: refund
+    state:
+      after: query_bill
+      output: { path: status, equals: SUCCESS }
+```
+
+- 条件在 JSON 上按 `path` 取值（点分，数字段索引数组），`equals / matches / gt / gte / lt / lte` 恰好一个；类型不匹配视为不满足。
+- 前置状态只看**调用前最近一次成功**的 `after` 调用（`tool.call.completed`）；从未成功调用过也算违反。
+- 证据语义：命中/违反靠"看到了那条事件"成立；靠"没发生"通过时若有缺口判 INCONCLUSIVE；状态约束的违规窗口是 `[0, 违规调用 seq]`，窗口内有缺口同样判 INCONCLUSIVE。
 
 ## 试一下
 
@@ -283,9 +318,11 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 
 这条边界必须写在 README 里，不能埋在文档深处。
 
-**能验：** 该调的工具调了吗、禁止的调了吗、失败后有没有看错误信息就原样重试、结论有没有挂上要求类型的证据、危险命令执行前有没有确认。
+**能验：** 该调的工具调了吗、禁止的调了吗、失败后有没有看错误信息就原样重试、结论有没有挂上要求类型的证据、参数级越权（如用 shell 写库）、前置状态约束（如退款前必须先成功查到 `SUCCESS`）。
 
 **不能验 Agent 的答案本身对不对。** 契约要求"实际账单数与预期账单数一致"时，Meerkat 能验的是"你有没有做这个校验并引用了它的结果"；算得对不对是业务系统的事。
+
+同样不能验的还有两件：**破坏性操作前有没有确认**（事件流里没有可靠的"确认类交互"信号）、**新依赖有没有登记**（需要文件变更可观测性）。这两类即使写进契约，也只会判 `unsupported` → `INCONCLUSIVE`，不会当通过。
 
 ## 明确不做
 

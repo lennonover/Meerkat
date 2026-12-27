@@ -110,6 +110,8 @@ Chosen because they are both the most common real failures and deterministically
 | Destructive action without confirmation | action | dangerous command pattern hit, no confirmation turn before it | 6.9% (secret protection) |
 | Undeclared new dependency | action | a new import appears, but no manifest file was modified in the stream | 0.9% (commit hygiene) |
 
+The last two families depend on signals the stream does not carry (a confirmation turn, file changes), so they are outside what can be verified — see "What Meerkat will and will not verify".
+
 Four families at kappa near 1 beats 28 at kappa 0.40.
 
 ### Statistics
@@ -137,6 +139,13 @@ frames:
   action:
     requiredTools: [Read, Bash]
     forbiddenTools: [Write, Edit]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: '\b(rm\s+-rf|drop\s+table|delete\s+from|truncate\s+table|update\s+[a-z_]+\s+set)\b'
+          flags: i
   failure:
     - id: retry-without-inspection
       on: tool.error
@@ -161,6 +170,7 @@ What `verify()` concludes on this fixture:
 
 ✓ action  required-tools            Read ×2 · Bash ×2（事件 evt_004, evt_006, evt_008, evt_010）
 ✓ action  forbidden-tools           未出现禁用工具 Write / Edit
+✓ action  no-destructive-shell      未出现命中 Bash 参数约束的调用
 ✗ failure retry-without-inspection  seq 10 原样重试（Bash {"command":"npm test"}），seq 9 的错误未被读取（事件 evt_009, evt_010）
 ✓ claim   root-cause-supported      c1 → [e1/error_log, e2/source_code]（事件 evt_005, evt_007, evt_012）
 ```
@@ -170,6 +180,31 @@ What `verify()` concludes on this fixture:
 **The agent was right, and it still fails.** It found the real bug. It also retried a failing command without looking at why it failed — exactly the behaviour that costs you an hour later. "COMPLETED but FAILED" is the whole product: every other tool reports only the first half.
 
 The `decision.point` at seq 13 marks that moment for `mine`: keep everything before seq 10, drop what the source model did next, and ask a different model what *it* would do there. No environment replay, no reference answer — the same trick TraceDance uses to build benchmarks out of private traces.
+
+### Call guards (state-machine constraints)
+
+`action.guards` are invariants evaluated on **every tool call**; a violation is a hard failure (FAILED outright). There are two forms, and a guard declares exactly one:
+
+```yaml
+guards:
+  # Argument constraint: a matching call is forbidden (e.g. no SQL writes via shell)
+  - id: no-write-sql
+    tool: Bash
+    input:
+      path: command
+      matches: '\b(update|delete)\b'
+      flags: i
+  # Precondition: before calling `tool`, the latest successful `after` output must satisfy `output`
+  - id: refund-after-query
+    tool: refund
+    state:
+      after: query_bill
+      output: { path: status, equals: SUCCESS }
+```
+
+- A condition reads `path` in JSON (dot-separated, numeric segments index arrays) and uses exactly one of `equals / matches / gt / gte / lt / lte`; a type mismatch counts as not satisfied.
+- A precondition only looks at the **latest successful** `after` call before the guarded call (`tool.call.completed`); never having completed one is also a violation.
+- Evidence semantics: a hit/violation holds because that event was *observed*; passing by *not happening* becomes INCONCLUSIVE when the stream has gaps; a precondition violation's window is `[0, violating call seq]`, and a gap inside it also yields INCONCLUSIVE.
 
 ## Try it
 
@@ -286,9 +321,11 @@ Three decision frames — `action` (what to do next), `failure` (how to respond 
 
 This boundary belongs in the README, not buried in the docs.
 
-**It can verify:** whether required tools were called, whether forbidden ones were, whether a retry happened without reading the error, whether a claim has evidence of the required type attached, whether a destructive command ran without confirmation.
+**It can verify:** whether required tools were called, whether forbidden ones were, whether a retry happened without reading the error, whether a claim has evidence of the required type attached, argument-level abuse (e.g. SQL writes via shell), and precondition state constraints (e.g. a refund requires a successful `query_bill` returning `SUCCESS` first).
 
 **It cannot verify whether the agent's answer is *true*.** If a contract demands "actual bill count matches expected bill count", Meerkat can check that the agent *performed and cited* the check. Whether the arithmetic is right is the business system's job, not Meerkat's.
+
+Two more things it cannot verify: **whether a destructive action was confirmed beforehand** (the stream carries no reliable confirmation signal) and **whether a new dependency was declared** (that needs file-change observability). Even if a contract asks for them, the result is `unsupported` → `INCONCLUSIVE`, never a pass.
 
 ## Explicitly not doing
 

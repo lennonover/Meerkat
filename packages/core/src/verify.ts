@@ -1,4 +1,4 @@
-import type { Contract, ContractClaimRule } from './contract.js'
+import type { Contract, ContractClaimRule, ContractGuard, ContractValueCondition } from './contract.js'
 import { isToolEvent, type Event, type Evidence, type Frame, type ToolEvent } from './events.js'
 import { idempotencyKey, stableStringify, type Gap, type Timeline } from './timeline.js'
 import { canonicalToolName } from './tools.js'
@@ -199,6 +199,128 @@ function checkRetryWithoutInspection(events: Event[]): RawCheck {
     detail,
     events: violations.flatMap((v) => [v.failure, v.retry]),
     basis: { windows: violations.map((v) => [v.failure.seq, v.retry.seq]) },
+  }
+}
+
+function valueAtPath(value: unknown, path: string | undefined): unknown {
+  if (path === undefined) return value
+  let current: unknown = value
+  for (const segment of path.split('.')) {
+    if (Array.isArray(current)) {
+      const index = Number(segment)
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) return undefined
+      current = current[index]
+    } else if (typeof current === 'object' && current !== null) {
+      current = (current as Record<string, unknown>)[segment]
+    } else {
+      return undefined
+    }
+  }
+  return current
+}
+
+function matchesCondition(value: unknown, condition: ContractValueCondition): boolean {
+  const target = valueAtPath(value, condition.path)
+  if (condition.equals !== undefined) return stableStringify(target) === stableStringify(condition.equals)
+  if (condition.matches !== undefined) {
+    return typeof target === 'string' && new RegExp(condition.matches, condition.flags).test(target)
+  }
+  if (typeof target !== 'number') return false
+  if (condition.gt !== undefined) return target > condition.gt
+  if (condition.gte !== undefined) return target >= condition.gte
+  if (condition.lt !== undefined) return target < condition.lt
+  if (condition.lte !== undefined) return target <= condition.lte
+  return false
+}
+
+function describeCondition(condition: ContractValueCondition): string {
+  const where = condition.path === undefined ? '' : `${condition.path} `
+  if (condition.equals !== undefined) return `${where}= ${stableStringify(condition.equals)}`
+  if (condition.matches !== undefined) return `${where}匹配 /${condition.matches}/${condition.flags ?? ''}`
+  if (condition.gt !== undefined) return `${where}> ${condition.gt}`
+  if (condition.gte !== undefined) return `${where}>= ${condition.gte}`
+  if (condition.lt !== undefined) return `${where}< ${condition.lt}`
+  if (condition.lte !== undefined) return `${where}<= ${condition.lte}`
+  return where.trim()
+}
+
+type CompletedCall = Extract<Event, { type: 'tool.call.completed' }>
+
+/**
+ * 调用守卫（状态机 / 参数级约束），违反一律 hard failure。
+ *
+ * - input：参数级越权，命中即违规（presence）。靠"没命中"成立时是 absence：
+ *   事件流有缺口可能藏了命中的调用 → 判 INCONCLUSIVE。
+ * - state：前置状态约束。调用 tool 前，最近一次成功的 after 调用输出必须满足
+ *   output；从未成功调用过 after 也算违规。违规依赖"调用前没漏掉一次能建立
+ *   前置的调用"，因此窗口 [0, 违规调用 seq] 内有缺口 → 判 INCONCLUSIVE。
+ */
+function checkGuard(events: Event[], guard: ContractGuard): RawCheck {
+  const tool = canonicalToolName(guard.tool)
+  const base = { id: guard.id, frame: 'action' as const, severity: 'hard' as const }
+
+  if (guard.input !== undefined) {
+    const condition = guard.input
+    const violations: ToolEvent[] = []
+    const seen = new Set<string>()
+    for (const e of events) {
+      if (!isToolEvent(e) || seen.has(e.tool_use_id)) continue
+      seen.add(e.tool_use_id)
+      if (canonicalToolName(e.tool) === tool && matchesCondition(e.input, condition)) violations.push(e)
+    }
+    if (violations.length === 0) {
+      return { ...base, status: 'passed', detail: `未出现命中 ${tool} 参数约束的调用`, events: [], basis: 'absence' }
+    }
+    return {
+      ...base,
+      status: 'failed',
+      detail: violations
+        .map((v) => `seq ${v.seq} 调用 ${tool} 命中参数约束（${describeCondition(condition)}）`)
+        .join('；'),
+      events: violations,
+      basis: 'presence',
+    }
+  }
+
+  const state = guard.state
+  if (state === undefined) throw new Error(`guard ${guard.id} 既没有 input 也没有 state`)
+  const after = canonicalToolName(state.after)
+  const violations: { call: ToolEvent; prior?: CompletedCall }[] = []
+  const latestCompleted = new Map<string, CompletedCall>()
+  const seen = new Set<string>()
+  for (const e of events) {
+    if (isToolEvent(e) && !seen.has(e.tool_use_id)) {
+      seen.add(e.tool_use_id)
+      if (canonicalToolName(e.tool) === tool) {
+        const prior = latestCompleted.get(after)
+        if (prior === undefined) violations.push({ call: e })
+        else if (!matchesCondition(prior.output, state.output)) violations.push({ call: e, prior })
+      }
+    }
+    if (e.type === 'tool.call.completed') latestCompleted.set(canonicalToolName(e.tool), e)
+  }
+  if (violations.length === 0) {
+    return {
+      ...base,
+      status: 'passed',
+      detail: `未出现违反状态约束的 ${tool} 调用（前置 ${after} 输出需满足 ${describeCondition(state.output)}）`,
+      events: [],
+      basis: 'absence',
+    }
+  }
+  const detail = violations
+    .map((v) =>
+      v.prior === undefined
+        ? `seq ${v.call.seq} 调用 ${tool} 前没有已完成的 ${after} 调用`
+        : `seq ${v.call.seq} 调用 ${tool} 前最近一次 ${after}（seq ${v.prior.seq}）的输出不满足约束（${describeCondition(state.output)}）`,
+    )
+    .join('；')
+  return {
+    ...base,
+    status: 'failed',
+    detail,
+    events: violations.flatMap((v) => (v.prior === undefined ? [v.call] : [v.prior, v.call])),
+    basis: { windows: violations.map((v) => [0, v.call.seq]) },
   }
 }
 
@@ -434,6 +556,9 @@ export function verify(timeline: Timeline, contract: Contract): Verdict {
   }
   if (action?.forbiddenTools !== undefined && action.forbiddenTools.length > 0) {
     raw.push(checkForbiddenTools(events, action.forbiddenTools))
+  }
+  for (const guard of action?.guards ?? []) {
+    raw.push(checkGuard(events, guard))
   }
   for (const rule of contract.frames.failure ?? []) {
     if (rule.id === 'retry-without-inspection') raw.push(checkRetryWithoutInspection(events))

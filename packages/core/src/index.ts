@@ -41,6 +41,8 @@ export {
   type ContractActionFrame,
   type ContractFailureRule,
   type ContractClaimRule,
+  type ContractValueCondition,
+  type ContractGuard,
 } from './contract.js'
 
 export {
