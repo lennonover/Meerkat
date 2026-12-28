@@ -33,3 +33,28 @@ meerkat verify events.jsonl --contract examples/pi-demo/contract-budget.yml
 - 在 WorkBuddy 沙箱里跑 pi 需绕过其 fs shim：`env -u NODE_OPTIONS -u NODE_PATH pi ...`。
 - 2026-12-28 实测：import 产出 5 条事件（含 usage 2.4k in / 43 out），
   verify VERIFIED；超预算契约判 FAILED（2 请求 > 1，2430 tokens > 500）。
+
+## 用真实模型（可选）
+
+把 `/tmp/pi-agent/models.json` 换成真实 provider（例：Anthropic 兼容端点，
+apiKey 用环境变量插值，token 不落盘）：
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+      "apiKey": "$ANTHROPIC_AUTH_TOKEN",
+      "models": [{ "id": "glm-5.3-flash", "contextWindow": 128000, "maxTokens": 8192 }]
+    }
+  }
+}
+```
+
+```bash
+ANTHROPIC_AUTH_TOKEN=<your-token> pi -p "..." --provider anthropic --model glm-5.3-flash \
+  --agent-dir /tmp/pi-agent --session-dir /tmp/pi-sessions
+```
+
+实测（2026-12-28，GLM-5.3-flash）：真实 LLM 决策（自行选择 `ls -la`）+ 真实工具执行
++ 真实 usage（6.6k in / 153 out），import → verify VERIFIED。
