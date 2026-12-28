@@ -205,7 +205,8 @@ function checkRetryWithoutInspection(events: Event[]): RawCheck {
   }
 }
 
-function valueAtPath(value: unknown, path: string | undefined): unknown {
+/** 按 dot path 取值（verify 与 mine 共用）；数组段用数字索引 */
+export function valueAtPath(value: unknown, path: string | undefined): unknown {
   if (path === undefined) return value
   let current: unknown = value
   for (const segment of path.split('.')) {
@@ -222,7 +223,8 @@ function valueAtPath(value: unknown, path: string | undefined): unknown {
   return current
 }
 
-function matchesCondition(value: unknown, condition: ContractValueCondition): boolean {
+/** 契约值条件匹配（verify 与 mine 共用） */
+export function matchesCondition(value: unknown, condition: ContractValueCondition): boolean {
   const target = valueAtPath(value, condition.path)
   if (condition.equals !== undefined) return stableStringify(target) === stableStringify(condition.equals)
   if (condition.matches !== undefined) {

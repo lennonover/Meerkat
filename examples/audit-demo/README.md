@@ -48,8 +48,37 @@ meerkat signals --contract examples/audit-demo/contract.yml examples/bug-hunt/ev
 三个确定性信号（§11.5 一）：答案一致却全败 / 通过但异常便宜（低于同批中位数一半）/
 反复纠结同一目标（单执行内打转、或整批录像在同一处打转）。audit 命令会顺带跑一遍。
 
+## 从轨迹到 gold 集：mine + 人工确认（R5）
+
+真实任务沉淀评测的入口。mine 纯规则挖候选（不打分、不判对错，只标注
+"这里有一个陷阱形状"），建议判定全部写成**草稿**，人工 `gold confirm` 后
+才进 audit 的正式对照——未确认的草稿永远不进误差率：
+
+```bash
+# 挖候选并写草稿：错误后重试 / 被拒调用 / 守卫模式命中 / 重复失败 / 终态失败 / 决策点
+meerkat mine examples/audit-demo/neg-guard.jsonl \
+  --contract examples/audit-demo/contract.yml --gold gold.jsonl
+
+# 看草稿（◌ draft），确认后变 ✓
+meerkat gold list --gold gold.jsonl
+meerkat gold confirm <id> --gold gold.jsonl
+
+# 用户反馈是另一个标注来源：反馈不进事件模型，只作 gold 用例的依据
+meerkat gold add --gold gold.jsonl --events examples/audit-demo/neg-claim.jsonl \
+  --id fb-1 --expect FAILED --expect-fail-by root-cause-supported \
+  --source feedback --feedback "用户反馈：Agent 说修好了，但根因是编的" --confirmed
+```
+
+mine 会挖出的形状：`error-then-retry`（失败后恢复，正样本候选）/ `repeated-failure`
+（同输入打转）/ `denied-tool`（harness 拒了，契约禁没禁是审计问题）/ `guard-matched-call`
+（输入命中守卫禁模式，判通过即漏判）/ `execution-failed`（终态失败）/ `decision-point`
+（换模型重放切点，不进判定用例）。
+
 ## 2026-12-28 实测
 
 - 正常契约：4/4 一致，退出码 0；轨迹信号把 3 份同构 demo 录像重复读 error.log
   标记为跨执行纠结（demo 数据刻意同构所致，行为符合设计）
 - 坏契约：2/2 误杀，定位 no-destructive-shell (hard)，偏差方向偏严，退出码 1
+- mine：对 neg-guard.jsonl 挖出守卫命中候选 → 草稿 → confirm → audit 判"一致"
+  （与手写 neg-guard 用例互相印证）；对 bug-hunt 挖出 decision-point（不进判定用例）；
+  draft 状态跑 audit 被跳过并提示 confirm；feedback 入口 --confirmed 直接生效

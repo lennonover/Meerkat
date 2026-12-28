@@ -31,7 +31,7 @@ So Meerkat does three things, on one pipeline:
 
 One rule holds across all three: **LLMs only appear on the "build the eval" side, always as drafts with human sign-off; scoring stays a pure function.** A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
 
-(1 is implemented; 2 and 3 are planned directions — the pipeline groundwork, mine's rule scan and audit's bidirectional calibration, is in.)
+(1 is implemented; 2 has mine's rule scan plus the gold annotation / human sign-off entry; 3 and the LLM confirmation step are planned.)
 
 ## Three non-negotiables
 
@@ -302,6 +302,15 @@ pnpm meerkat audit --contract examples/audit-demo/contract.yml --cases examples/
 # Deterministic trajectory signals (no gold set needed): identical answers that
 # all failed / suspiciously cheap passes / repeated thrashing on one target
 pnpm meerkat signals --contract examples/audit-demo/contract.yml examples/bug-hunt/events.jsonl
+
+# Mine candidate gold cases from real traces (R5, pure-rule): error-then-retry /
+# denied calls / guard-pattern hits / repeated failures / terminal failures /
+# decision points; --gold writes candidates with a suggested verdict as drafts
+pnpm meerkat mine examples/audit-demo/neg-guard.jsonl --contract examples/audit-demo/contract.yml --gold gold.jsonl
+
+# Human sign-off — unconfirmed drafts never enter audit's formal contrast
+pnpm meerkat gold confirm <id> --gold gold.jsonl
+pnpm meerkat gold list --gold gold.jsonl
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
@@ -414,7 +423,7 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
-└── cli/         command entry (timeline / verify / audit / signals / import)
+└── cli/         command entry (timeline / verify / audit / signals / mine / gold / import)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)

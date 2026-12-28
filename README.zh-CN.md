@@ -31,7 +31,7 @@ Agent 说"我完成了"。现有工具都会愉快地给这次执行打个分。
 
 一条底线贯穿三层：**LLM 只出现在"造评测"侧，全部是草稿 + 人工确认；打分永远是纯函数。** 生成的基准自带误差率报告——你知道这份基准本身可不可信。
 
-（1 已实现；2 和 3 是规划中的方向——管线基座（mine 的规则粗筛、audit 的双向校准）已经在。）
+（1 已实现；2 已有 mine 粗筛 + gold 标注 / 人工确认入口；3 与 LLM 确认环节规划中。）
 
 ## 三条不可退让的规则
 
@@ -297,6 +297,14 @@ pnpm meerkat audit --contract examples/audit-demo/contract.yml --cases examples/
 
 # 确定性轨迹信号（无需 gold 集）：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标
 pnpm meerkat signals --contract examples/audit-demo/contract.yml examples/bug-hunt/events.jsonl
+
+# 从真实轨迹挖候选 gold 样本（R5，纯规则）：错误后重试 / 被拒调用 / 守卫模式命中 /
+# 重复失败 / 终态失败 / 决策点；--gold 把带建议判定的候选写成草稿
+pnpm meerkat mine examples/audit-demo/neg-guard.jsonl --contract examples/audit-demo/contract.yml --gold gold.jsonl
+
+# 人工确认草稿——没确认的草稿永远进不了 audit 的正式对照
+pnpm meerkat gold confirm <id> --gold gold.jsonl
+pnpm meerkat gold list --gold gold.jsonl
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -407,7 +415,7 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
-└── cli/         命令入口（timeline / verify / audit / signals / import）
+└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / import）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）

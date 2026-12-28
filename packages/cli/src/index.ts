@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, relative, resolve } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parseContract } from '@meerkat/contracts'
 import {
   auditVerdicts,
   buildTimeline,
+  mineCandidates,
   parseEventLines,
   parseGoldList,
   runTrajectorySignals,
@@ -18,6 +19,16 @@ import {
 } from '@meerkat/core'
 import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
 import { runInit } from './init.js'
+import { addGoldCase, confirmGoldCase, listGoldCases } from './gold.js'
+
+function existsSyncSafe(file: string): boolean {
+  try {
+    readFileSync(file)
+    return true
+  } catch {
+    return false
+  }
+}
 
 function clock(t: number): string {
   return new Date(t).toISOString().slice(11, 23)
@@ -183,6 +194,14 @@ function usage(): string {
     '                                                             考判分器：规则级双向对照（期望通过 / 期望失败逐个对照），',
     '                  定位误杀 / 漏判到具体 check，报偏差方向；整体误差率仅作补充且不可外推',
     '  meerkat signals --contract <contract.yml> <events.jsonl...> 轨迹信号粗筛：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标',
+    '  meerkat mine <events.jsonl...> [--contract <contract.yml>] [--gold <gold.jsonl>]',
+    '                                                             从真实轨迹挖候选 gold 样本（纯规则）：错误后重试 / 被拒调用 /',
+    '                  守卫模式命中 / 重复失败 / 终态失败 / 决策点；--gold 把建议样本写成草稿（人工确认后生效）',
+    '  meerkat gold add --gold <gold.jsonl> --events <events.jsonl> --id <id> --expect VERIFIED|FAILED',
+    '                  [--expect-fail-by <check>] [--note <s>] [--feedback <s>] [--source hand|mine|feedback] [--confirmed]',
+    '                                                             手动 / 反馈入口写入 gold 用例（默认草稿，--confirmed 直接生效）',
+    '  meerkat gold confirm <id> --gold <gold.jsonl>               把草稿确认为正式用例',
+    '  meerkat gold list --gold <gold.jsonl>                       列出 gold 用例（含草稿状态）',
     '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
     '                  [--max-output-chars N] [--retain-raw] [--redact] [--redact-rules <rules.json>] [--contract <contract.yml>]',
     '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
@@ -192,6 +211,7 @@ function usage(): string {
     '',
     'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
     'audit 退出码：0 = 无误杀无漏判；1 = 发现误杀或漏判；2 = 用法 / 输入错误',
+    'mine 退出码：0 = 完成（有没有候选都算完成）；1 = 读取失败；2 = 用法错误',
   ].join('\n')
 }
 
@@ -498,6 +518,7 @@ function loadContractFile(contractFile: string): { contract: Contract | null; co
 function runAudit(rest: string[]): number {
   let contractFile: string | undefined
   let casesFile: string | undefined
+  let includeDraft = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
     if (arg === '--contract' || arg === '-c') {
@@ -506,6 +527,8 @@ function runAudit(rest: string[]): number {
     } else if (arg === '--cases') {
       casesFile = rest[i + 1]
       i++
+    } else if (arg === '--include-draft') {
+      includeDraft = true
     }
   }
   if (contractFile === undefined || casesFile === undefined) {
@@ -540,7 +563,7 @@ function runAudit(rest: string[]): number {
     signalInputs.push({ id: c.id, events: timeline.events, verdict })
   }
 
-  const report = auditVerdicts(cases, verdicts, contract)
+  const report = auditVerdicts(cases, verdicts, contract, { includeDraft })
   const findings = runTrajectorySignals(signalInputs)
   console.log(formatAudit(report, findings))
 
@@ -593,6 +616,177 @@ function runSignals(rest: string[]): number {
   return 0
 }
 
+/**
+ * mine（R5）：从真实轨迹挖候选 gold 样本，纯规则模式。
+ * --gold 把带建议 expect 的候选写成草稿（source=mine, status=draft），
+ * 人工 gold confirm 后才进 audit 的正式对照。
+ */
+function runMine(rest: string[]): number {
+  let contractFile: string | undefined
+  let goldFile: string | undefined
+  const files: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg === '--gold') {
+      goldFile = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      files.push(arg)
+    }
+  }
+  if (files.length === 0) {
+    console.error('mine 需要至少一个 <events.jsonl>\n')
+    console.error(usage())
+    return 2
+  }
+
+  let contract: Contract | undefined
+  if (contractFile !== undefined) {
+    const loaded = loadContractFile(contractFile)
+    if (loaded.contract === null) return loaded.code
+    contract = loaded.contract
+  }
+
+  const existingIds = new Set<string>()
+  if (goldFile !== undefined && existsSyncSafe(goldFile)) {
+    const { cases, issues } = parseGoldList(readFileSync(goldFile, 'utf8'))
+    if (issues.length > 0) {
+      console.error(`gold 清单有 ${issues.length} 处不合法，拒绝写入：`)
+      for (const issue of issues) console.error(`  ${issue}`)
+      return 2
+    }
+    for (const c of cases) existingIds.add(c.id)
+  }
+
+  let written = 0
+  let total = 0
+  for (const file of files) {
+    const text = readFileOrFail(file)
+    if (text === null) return 1
+    const timeline = buildTimeline(parseEventLines(text.split('\n')))
+    const candidates = mineCandidates(timeline.events, contract, basename(file))
+    total += candidates.length
+    console.log(`${file}：${candidates.length} 个候选样本`)
+    for (const cand of candidates) {
+      const expectText = cand.suggested.expect === undefined ? '（不进判定用例）' : `建议 expect=${cand.suggested.expect}`
+      console.log(`  ◇ ${cand.kind.padEnd(20, ' ')} ${cand.detail}`)
+      console.log(`    ${expectText} · ${cand.suggested.rationale}`)
+      if (goldFile !== undefined && cand.suggested.expect !== undefined) {
+        let id = cand.id
+        while (existingIds.has(id)) id = `${id}-x`
+        existingIds.add(id)
+        const note = [cand.detail, cand.suggested.rationale].join(' —— ')
+        const result = addGoldCase(goldFile, {
+          id,
+          path: relative(dirname(resolve(goldFile)), resolve(file)),
+          expect: cand.suggested.expect,
+          expectFailBy: cand.suggested.expectFailBy,
+          note,
+          status: 'draft',
+          source: 'mine',
+        })
+        if (result.code !== 0) {
+          console.error(`  ✗ 写入失败：${result.message}`)
+          return result.code
+        }
+        written += 1
+      }
+    }
+  }
+
+  if (goldFile !== undefined) {
+    console.log(`共 ${total} 个候选，${written} 条草稿写入 ${goldFile}（status=draft，gold confirm 后生效）`)
+  } else {
+    console.log(`共 ${total} 个候选（--gold <file> 可把建议样本写成草稿）`)
+  }
+  return 0
+}
+
+const GOLD_USAGE =
+  '用法：meerkat gold add --gold <gold.jsonl> --events <events.jsonl> --id <id> --expect VERIFIED|FAILED [--expect-fail-by <check>] [--note <s>] [--feedback <s>] [--source hand|mine|feedback] [--confirmed]\n' +
+  '      meerkat gold confirm <id> --gold <gold.jsonl>\n' +
+  '      meerkat gold list --gold <gold.jsonl>'
+
+/** gold 资产管理（R5）：add / confirm / list。反馈不进事件模型，只作标注来源。 */
+function runGold(rest: string[]): number {
+  const sub = rest[0]
+  if (sub === 'list') {
+    const file = flagValue(rest, '--gold')
+    if (file === undefined) {
+      console.error('gold list 需要 --gold <gold.jsonl>\n')
+      return 2
+    }
+    const r = listGoldCases(file)
+    console.log(r.message)
+    return r.code
+  }
+  if (sub === 'confirm') {
+    const id = rest[1]
+    const file = flagValue(rest, '--gold')
+    if (id === undefined || id.startsWith('-') || file === undefined) {
+      console.error(`gold confirm 需要 <id> 和 --gold <gold.jsonl>\n${GOLD_USAGE}`)
+      return 2
+    }
+    const r = confirmGoldCase(file, id)
+    console.log(r.message)
+    return r.code
+  }
+  if (sub === 'add') {
+    const file = flagValue(rest, '--gold')
+    const events = flagValue(rest, '--events')
+    const id = flagValue(rest, '--id')
+    const expect = flagValue(rest, '--expect')
+    const expectFailBy = flagValue(rest, '--expect-fail-by')
+    const note = flagValue(rest, '--note')
+    const feedback = flagValue(rest, '--feedback')
+    const source = flagValue(rest, '--source') ?? 'hand'
+    const confirmed = rest.includes('--confirmed')
+    if (file === undefined || events === undefined || id === undefined || expect === undefined) {
+      console.error(`gold add 需要 --gold / --events / --id / --expect\n${GOLD_USAGE}`)
+      return 2
+    }
+    if (expect !== 'VERIFIED' && expect !== 'FAILED') {
+      console.error(`--expect 只能是 VERIFIED 或 FAILED，收到 ${expect}`)
+      return 2
+    }
+    if (!['hand', 'mine', 'feedback'].includes(source)) {
+      console.error(`--source 只能是 hand | mine | feedback，收到 ${source}`)
+      return 2
+    }
+    if (!existsSyncSafe(events)) {
+      console.error(`读不到事件文件 ${events}`)
+      return 1
+    }
+    const result = addGoldCase(file, {
+      id,
+      path: relative(dirname(resolve(file)), resolve(events)),
+      expect,
+      expectFailBy,
+      note,
+      feedback,
+      status: confirmed ? 'confirmed' : 'draft',
+      source: source as 'hand' | 'mine' | 'feedback',
+    })
+    if (result.code === 0 && !confirmed) {
+      console.log(`${result.message}（草稿状态，gold confirm ${id} 后生效）`)
+      return 0
+    }
+    console.log(result.message)
+    return result.code
+  }
+  console.error(`未知 gold 子命令：${sub ?? '（缺）'}\n${GOLD_USAGE}`)
+  return 2
+}
+
+function flagValue(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag)
+  if (index === -1) return undefined
+  return args[index + 1]
+}
+
 function main(argv: string[]): number {
   const [command, ...rest] = argv
 
@@ -604,6 +798,8 @@ function main(argv: string[]): number {
   if (command === 'verify') return runVerify(rest)
   if (command === 'audit') return runAudit(rest)
   if (command === 'signals') return runSignals(rest)
+  if (command === 'mine') return runMine(rest)
+  if (command === 'gold') return runGold(rest)
   if (command === 'import') return runImport(rest)
   if (command === 'init') {
     const r = runInit(rest)

@@ -29,6 +29,15 @@ export const goldCase = z
     /** 期望失败时，声明应由哪条 check 拦截；audit 用来校验拦截者是否与声明一致 */
     expectFailBy: z.string().min(1).optional(),
     note: z.string().optional(),
+    /**
+     * 确认状态（R5）：mine / 反馈入口产出的都是 draft，人工 `gold confirm` 后
+     * 才算正式用例。缺省视为 confirmed —— 兼容手写的旧清单。
+     */
+    status: z.enum(['draft', 'confirmed']).optional(),
+    /** 用例来源：手写 / mine 挖出 / 用户反馈标注 */
+    source: z.enum(['hand', 'mine', 'feedback']).optional(),
+    /** 用户反馈原文（source=feedback 时的标注依据；反馈不进事件模型，只作标注来源） */
+    feedback: z.string().optional(),
   })
   .strict()
 
@@ -97,6 +106,8 @@ export interface AuditReport {
   caveat: string
   /** 配置级警告：expectFailBy 指向不存在的 check、inconclusive 用例等 */
   warnings: string[]
+  /** 跳过的 draft 用例数（未人工确认不进正式对照） */
+  skippedDrafts: number
 }
 
 /** Wilson 95% 区间（z = 1.96）；小样本下比正态近似可靠 */
@@ -125,11 +136,13 @@ function locatedOf(checks: CheckResult[], statuses: CheckResult['status'][]): Lo
 /**
  * 对照一批 verdict 与期望。verdicts 按 case id 对齐；
  * contract 可选，用于校验 expectFailBy 是否指向真实存在的 check。
+ * draft 用例默认跳过（未人工确认不进正式对照），includeDraft 可覆盖。
  */
 export function auditVerdicts(
   cases: GoldCase[],
   verdicts: Map<string, Verdict>,
   contract?: Contract,
+  options?: { includeDraft?: boolean },
 ): AuditReport {
   const results: AuditCaseResult[] = []
   const warnings: string[] = []
@@ -138,6 +151,7 @@ export function auditVerdicts(
   let falseKills = 0
   let falsePasses = 0
   let expectPassInconclusive = 0
+  let skippedDrafts = 0
 
   const knownCheckIds = new Set<string>()
   if (contract !== undefined) {
@@ -155,6 +169,11 @@ export function auditVerdicts(
   }
 
   for (const c of cases) {
+    if (c.status === 'draft' && options?.includeDraft !== true) {
+      skippedDrafts += 1
+      warnings.push(`用例 ${c.id}：草稿状态，未人工确认，已跳过（gold confirm 后生效；--include-draft 可强制纳入）`)
+      continue
+    }
     const verdict = verdicts.get(c.id)
     if (verdict === undefined) {
       warnings.push(`用例 ${c.id}：没有对应的判定结果，已跳过`)
@@ -250,5 +269,6 @@ export function auditVerdicts(
     caveat:
       '以上误差率仅在 gold 集上测得，不可外推到真实分数（§11.5 三）：漏洞的危害取决于真实轨迹里有多少份真的钻了空子，需回真实轨迹统计',
     warnings,
+    skippedDrafts,
   }
 }

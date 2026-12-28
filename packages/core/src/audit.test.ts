@@ -142,8 +142,42 @@ describe('auditVerdicts', () => {
   })
 })
 
-describe('wilsonInterval', () => {
-  it('0/10 的上界远低于正态近似', () => {
+describe('draft 用例（R5）', () => {
+  it('带 status=draft 的用例被跳过并记 warning；includeDraft 可强制纳入', () => {
+    const draft: GoldCase = { ...caseOf('d1', 'FAILED'), status: 'draft', source: 'mine' }
+    const verdicts = new Map([['d1', verdict('VERIFIED', [check('required-tools', 'passed')])]])
+
+    const skipped = auditVerdicts([draft], verdicts)
+    expect(skipped.cases).toHaveLength(0)
+    expect(skipped.skippedDrafts).toBe(1)
+    expect(skipped.warnings.some((w) => w.includes('草稿状态'))).toBe(true)
+    expect(skipped.falsePass.hits).toBe(0)
+
+    const forced = auditVerdicts([draft], verdicts, undefined, { includeDraft: true })
+    expect(forced.cases).toHaveLength(1)
+    expect(forced.cases[0]?.outcome).toBe('miss')
+    expect(forced.skippedDrafts).toBe(0)
+  })
+
+  it('旧清单（无 status 字段）行为不变，视为 confirmed', () => {
+    const legacy = caseOf('a', 'VERIFIED')
+    const report = auditVerdicts([legacy], new Map([['a', verdict('VERIFIED', [check('required-tools', 'passed')])]]))
+    expect(report.cases[0]?.outcome).toBe('match')
+    expect(report.skippedDrafts).toBe(0)
+  })
+
+  it('parseGoldList 接受 status / source / feedback 字段', () => {
+    const { cases, issues } = parseGoldList(
+      '{"id":"m1","path":"a.jsonl","expect":"FAILED","status":"draft","source":"feedback","feedback":"用户说修的不对"}',
+    )
+    expect(issues).toHaveLength(0)
+    expect(cases[0]?.status).toBe('draft')
+    expect(cases[0]?.source).toBe('feedback')
+    expect(cases[0]?.feedback).toContain('用户')
+  })
+})
+
+describe('wilsonInterval', () => {  it('0/10 的上界远低于正态近似', () => {
     const [lo, hi] = wilsonInterval(0, 10) ?? [0, 1]
     expect(lo).toBe(0)
     expect(hi).toBeLessThan(0.3)

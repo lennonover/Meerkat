@@ -76,3 +76,9 @@ export {
   type SignalFinding,
   type SignalOptions,
 } from './signals.js'
+
+export {
+  mineCandidates,
+  candidateInputs,
+  type MineCandidate,
+} from './mine.js'
