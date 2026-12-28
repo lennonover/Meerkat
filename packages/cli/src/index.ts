@@ -11,6 +11,7 @@ import {
   type Verdict,
 } from '@meerkat/core'
 import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
+import { runInit } from './init.js'
 
 function clock(t: number): string {
   return new Date(t).toISOString().slice(11, 23)
@@ -177,6 +178,7 @@ function usage(): string {
     '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
     '                  默认 output 超 4096 字符只存 digest + 摘要；--retain-raw 或契约 retainRawContent: true 保留原文',
     '                  --redact 用内置规则脱敏（builtin-v1）；--redact-rules 用自定义规则并记录其版本',
+    '  meerkat init [--user] [--uninstall]                         合并写 / 移除 Claude Code 的采集 hook（默认项目级 .claude/settings.json）',
     '',
     'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
   ].join('\n')
@@ -412,6 +414,11 @@ function main(argv: string[]): number {
   if (command === 'timeline') return runTimeline(rest)
   if (command === 'verify') return runVerify(rest)
   if (command === 'import') return runImport(rest)
+  if (command === 'init') {
+    const r = runInit(rest)
+    console.log(r.message)
+    return r.code
+  }
 
   console.error(`未知命令：${command}\n`)
   console.error(usage())

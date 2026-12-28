@@ -228,6 +228,18 @@ pnpm meerkat timeline examples/fixtures/defects.jsonl
 pnpm test
 ```
 
+Claude Code 采集 hooks（一次性配置）：
+
+```bash
+# 把采集 hook 合并写进 .claude/settings.json（只追加自己的条目，用户已有 hooks 不动；
+# 重复运行幂等；写入前备份为 settings.json.meerkat-bak；--uninstall 还原；--user 写 ~/.claude）
+pnpm meerkat init
+
+# 正常使用 Claude Code，hook 把 payload 原样追加到 ~/.meerkat/captures/raw-<session_id>.jsonl
+# （路径可用 $MEERKAT_RAW 覆盖）。跑完后导入：
+pnpm meerkat import ~/.meerkat/captures/raw-<session_id>.jsonl --format claude-code -o events.jsonl
+```
+
 真实采集导入（Claude Code / pi）：
 
 ```bash

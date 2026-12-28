@@ -229,6 +229,19 @@ pnpm meerkat timeline examples/fixtures/defects.jsonl
 pnpm test
 ```
 
+Claude Code capture hooks (one-time setup):
+
+```bash
+# Merge the capture hook into .claude/settings.json (appends only its own entries,
+# leaves your existing hooks alone; re-running is idempotent; the previous file is
+# backed up as settings.json.meerkat-bak; --uninstall restores; --user writes ~/.claude)
+pnpm meerkat init
+
+# Use Claude Code normally — the hook appends payloads verbatim to
+# ~/.meerkat/captures/raw-<session_id>.jsonl (override with $MEERKAT_RAW). Then import:
+pnpm meerkat import ~/.meerkat/captures/raw-<session_id>.jsonl --format claude-code -o events.jsonl
+```
+
 Importing real captures (Claude Code / pi):
 
 ```bash
