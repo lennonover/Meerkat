@@ -77,6 +77,32 @@ flowchart LR
 
 `mine` finds decision points in traces you already have; they become the trap samples `audit` needs; `audit` supplies the error rates `compare` needs to turn a delta into a range; revising the contract closes the loop. **No other eval tool has this circle.** TraceDance mines decision points from 252,557 trajectories but reports no grader error rate — its own judge jury agrees with humans at kappa 0.40.
 
+### From real runs to reusable evals
+
+The loop above serves positioning 1. Push the same inputs one step further and you get positioning 2 and 3:
+
+```mermaid
+flowchart TD
+  subgraph REAL["real-task inputs"]
+    T["trajectories<br/>production traces"]
+    F["failure cases<br/>FAILED recordings"]
+    U["user feedback"]
+    Q["one sentence: the bad behavior I want to test"]
+  end
+  T --> M["mine<br/>rule scan to candidate samples"]
+  F --> M
+  U --> M
+  M --> H["gold annotation<br/>candidates + feedback to drafts<br/>human sign-off into the gold set"]
+  Q --> S["synthesize (planned)<br/>LLM compiles the sentence into a contract draft<br/>inject the bad behavior into a real trace = negative<br/>isomorphic legal variant = positive"]
+  S --> H
+  S --> K["contract draft (draft)"]
+  H --> A["audit<br/>bidirectional calibration"]
+  K --> A
+  A --> O["reusable eval assets<br/>contract + gold set + error report<br/>all draft, human sign-off, then live"]
+```
+
+LLMs only appear on the "build the eval" side (`synthesize`'s contract draft and sample synthesis), their output is always a draft pending human sign-off; `mine`'s scan, `audit`'s calibration, and scoring stay pure functions. A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
+
 ### Four dimensions, never one number
 
 | Dimension | Question | Source |
