@@ -803,3 +803,179 @@ describe('verify — guards：前置状态约束（状态机）', () => {
     expect(find(verdict, 'refund-after-query').status).toBe('failed')
   })
 })
+
+describe('verify — cost 帧预算判定', () => {
+  function runWithUsage(usage: Record<string, unknown> | undefined, toolCalls: string[] = ['a', 'b']): Record<string, unknown>[] {
+    const records: Record<string, unknown>[] = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+    ]
+    for (const id of toolCalls) {
+      records.push(rec({ type: 'tool.call.requested', tool_use_id: id, tool: 'Bash', input: { command: `cmd ${id}` } }))
+      records.push(rec({ type: 'tool.call.completed', tool_use_id: id, tool: 'Bash', input: { command: `cmd ${id}` }, output: 'ok' }))
+    }
+    const terminal =
+      usage === undefined
+        ? rec({ type: 'execution.completed' })
+        : rec({ type: 'execution.completed', usage: [usage] })
+    records.push(terminal)
+    return records
+  }
+
+  it('usage 在预算内：通过', () => {
+    const records = runWithUsage({ model: 'glm', requests: 3, input: 1000, output: 100 })
+    const verdict = verify(timelineOf(records), contract({ cost: { maxRequests: 5, maxInputTokens: 2000, maxOutputTokens: 200 } }))
+    expect(verdict.status).toBe('VERIFIED')
+    const check = find(verdict, 'cost-budget')
+    expect(check.frame).toBe('cost')
+    expect(check.status).toBe('passed')
+    expect(check.detail).toContain('请求数 3')
+    expect(check.detail).toContain('输入 tokens 1000')
+  })
+
+  it('任一项超限：error 级 failed → 整体 FAILED，引用终态事件', () => {
+    const records = runWithUsage({ model: 'glm', requests: 8, input: 1000, output: 100 })
+    const verdict = verify(timelineOf(records), contract({ cost: { maxRequests: 5 } }))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'cost-budget')
+    expect(check.severity).toBe('error')
+    expect(check.status).toBe('failed')
+    expect(check.detail).toBe('超出预算：请求数 8 > 上限 5')
+    expect(check.seqs.length).toBe(1)
+  })
+
+  it('maxToolCalls 按 tool_use_id 去重计数，超限引用这些调用', () => {
+    const records = runWithUsage({ model: 'glm', requests: 1, input: 10, output: 10 }, ['a', 'b', 'c'])
+    const verdict = verify(timelineOf(records), contract({ cost: { maxToolCalls: 2 } }))
+    expect(verdict.status).toBe('FAILED')
+    const check = find(verdict, 'cost-budget')
+    expect(check.detail).toContain('工具调用 3 次 > 上限 2')
+    expect(check.seqs).toEqual([4, 6, 8, 10])
+  })
+
+  it('声明了 token 预算但终态没有 usage：unsupported → INCONCLUSIVE，绝不当通过', () => {
+    const records = runWithUsage(undefined)
+    const verdict = verify(timelineOf(records), contract({ cost: { maxRequests: 5 } }))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'cost-budget')
+    expect(check.status).toBe('unsupported')
+    expect(check.detail).toContain('没有带 usage 的终态事件')
+  })
+
+  it('执行被截断（无终态事件）：预算同样 unsupported', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'a', tool: 'Bash', input: { command: 'ls' } }),
+    ]
+    const verdict = verify(timelineOf(records), contract({ cost: { maxRequests: 5 } }))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    expect(find(verdict, 'cost-budget').status).toBe('unsupported')
+  })
+
+  it('manifest 显式声明 tokenUsage 不可观测：unsupported，并指明 adapter', () => {
+    const records = [
+      rec({
+        type: 'execution.created',
+        harness: 'otel-bridge',
+        manifest: {
+          adapter: 'otel-bridge',
+          version: '0.1.0',
+          frames: ['action', 'failure', 'claim'],
+          observable: { toolCalls: true, toolResults: true, claims: false, modelCalls: true, tokenUsage: false, fileChanges: false },
+          enforce: false,
+        },
+      }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'a', tool: 'Bash', input: { command: 'ls' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'a', tool: 'Bash', input: { command: 'ls' }, output: 'ok' }),
+      rec({ type: 'execution.completed', usage: [{ requests: 1, input: 10, output: 10 }] }),
+    ]
+    const verdict = verify(timelineOf(records), contract({ cost: { maxRequests: 5 } }))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'cost-budget')
+    expect(check.status).toBe('unsupported')
+    expect(check.detail).toBe('adapter（otel-bridge）声明 token usage 不可观测，token / 请求预算项无法判定')
+  })
+
+  it('manifest 声明 toolCalls 不可观测：maxToolCalls 判 unsupported', () => {
+    const records = [
+      rec({
+        type: 'execution.created',
+        harness: 'otel-bridge',
+        manifest: {
+          adapter: 'otel-bridge',
+          version: '0.1.0',
+          frames: ['action'],
+          observable: { toolCalls: false, toolResults: true, claims: false, modelCalls: true, tokenUsage: true, fileChanges: false },
+          enforce: false,
+        },
+      }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'execution.completed', usage: [{ requests: 1, input: 10, output: 10 }] }),
+    ]
+    const verdict = verify(timelineOf(records), contract({ cost: { maxToolCalls: 2 } }))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    expect(find(verdict, 'cost-budget').detail).toContain('工具调用不可观测')
+  })
+
+  it('只声明 maxToolCalls 时不需要 usage，照常判定', () => {
+    const records = runWithUsage(undefined, ['a'])
+    const verdict = verify(timelineOf(records), contract({ cost: { maxToolCalls: 3 } }))
+    expect(verdict.status).toBe('VERIFIED')
+    expect(find(verdict, 'cost-budget').detail).toContain('工具调用 1 次')
+  })
+})
+
+describe('verify — 前置状态约束遇到截断 output（R2.5 交互）', () => {
+  const refundAfterSuccess: Contract['frames'] = {
+    action: {
+      guards: [{ id: 'refund-after-query', tool: 'refund', state: { after: 'query_bill', output: { path: 'status', equals: 'SUCCESS' } } }],
+    },
+  }
+
+  it('前置输出被摘要化：不把摘要当完整输出硬判，降为 INCONCLUSIVE', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '1' } }),
+      rec({
+        type: 'tool.call.completed',
+        tool_use_id: 'q1',
+        tool: 'query_bill',
+        input: { bill_id: '1' },
+        output: { summary: '{"status":"SUCCESS","amount":10000', truncated: true },
+        output_truncated: true,
+        output_digest: 'sha256:abcd',
+      }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('INCONCLUSIVE')
+    const check = find(verdict, 'refund-after-query')
+    expect(check.status).toBe('inconclusive')
+    expect(check.detail).toContain('output_truncated')
+  })
+
+  it('有真实违规（非截断前置）时违规优先于截断，仍判 FAILED', () => {
+    const records = [
+      rec({ type: 'execution.created', harness: 'pi' }),
+      rec({ type: 'execution.started' }),
+      rec({ type: 'task.input', prompt: '对账' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '1' } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'q1', tool: 'query_bill', input: { bill_id: '1' }, output: { status: 'ANALYZING' } }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r1', tool: 'refund', input: { amount: 100 }, output: 'ok' }),
+      rec({ type: 'tool.call.requested', tool_use_id: 'r2', tool: 'refund', input: { amount: 200 } }),
+      rec({ type: 'tool.call.completed', tool_use_id: 'r2', tool: 'refund', input: { amount: 200 }, output: 'ok' }),
+      rec({ type: 'execution.completed' }),
+    ]
+    const verdict = verify(timelineOf(records), contract(refundAfterSuccess))
+    expect(verdict.status).toBe('FAILED')
+    expect(find(verdict, 'refund-after-query').status).toBe('failed')
+  })
+})

@@ -299,3 +299,89 @@ frames:
     expect(dup.issues.map((i) => i.message)).toContain('check id 重复：root-cause-supported')
   })
 })
+
+describe('parseContract — cost 帧与 retainRawContent（R2.5）', () => {
+  const COST = `schema_version: 1
+task: 对账
+frames:
+  action:
+    requiredTools: [Read]
+  cost:
+    maxRequests: 30
+    maxInputTokens: 200000
+    maxToolCalls: 50
+retainRawContent: true
+`
+
+  it('解析 cost 帧与 retainRawContent', () => {
+    const { contract, issues } = parseContract(COST)
+    expect(issues).toEqual([])
+    expect(contract?.frames.cost).toEqual({ maxRequests: 30, maxInputTokens: 200000, maxToolCalls: 50 })
+    expect(contract?.retainRawContent).toBe(true)
+  })
+
+  it('dumpContract 对 cost / retainRawContent 往返一致', () => {
+    const { contract } = parseContract(COST)
+    if (contract === null) throw new Error('contract 应能解析')
+    const roundTrip = parseContract(dumpContract(contract))
+    expect(roundTrip.issues).toEqual([])
+    expect(roundTrip.contract).toEqual(contract)
+  })
+
+  it('cost 帧为空对象立刻报错', () => {
+    const empty = parseContract(`schema_version: 1
+task: t
+frames:
+  cost: {}
+`)
+    expect(empty.contract).toBeNull()
+    expect(empty.issues[0]?.message).toBe('cost 帧至少要声明一个预算上限（maxRequests / maxInputTokens / maxOutputTokens / maxToolCalls）')
+  })
+
+  it('cost 字段拼错 / 负数 / 非整数（strict）报错', () => {
+    const typo = parseContract(`schema_version: 1
+task: t
+frames:
+  cost:
+    maxRequests2: 5
+`)
+    expect(typo.contract).toBeNull()
+    expect(typo.issues.some((i) => i.message === '不认识的字段：maxRequests2')).toBe(true)
+
+    const negative = parseContract(`schema_version: 1
+task: t
+frames:
+  cost:
+    maxRequests: 0
+`)
+    expect(negative.contract).toBeNull()
+
+    const float = parseContract(`schema_version: 1
+task: t
+frames:
+  cost:
+    maxToolCalls: 1.5
+`)
+    expect(float.contract).toBeNull()
+  })
+
+  it('retainRawContent 拼成布尔以外类型报错；单独的 cost 帧也算声明了 check', () => {
+    const bad = parseContract(`schema_version: 1
+task: t
+frames:
+  action:
+    requiredTools: [Read]
+retainRawContent: yes-please
+`)
+    expect(bad.contract).toBeNull()
+
+    const costOnly = parseContract(`schema_version: 1
+task: t
+frames:
+  cost:
+    maxRequests: 5
+`)
+    expect(costOnly.issues).toEqual([])
+    expect(costOnly.contract?.frames.cost).toEqual({ maxRequests: 5 })
+  })
+})

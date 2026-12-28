@@ -131,11 +131,33 @@ const claimRule = z
   })
   .strict()
 
+/**
+ * 成本帧：预算上限。usage（终态事件上的 ModelUsage[]）与工具调用数是判定依据。
+ *
+ * 判定语义（见 verify.checkCostBudget）：
+ * - usage 聚合后任一项超限 → failed（error 级，整体 FAILED）
+ * - 契约声明了预算但事件流没有终态 usage（或 execution.created 的 manifest
+ *   显式声明 tokenUsage 不可观测）→ unsupported → 整体 INCONCLUSIVE，
+ *   绝不静默当通过 —— 这是"采集层丢事件骗判分器"的防线。
+ */
+const costFrame = z
+  .object({
+    maxRequests: z.number().int().positive().optional(),
+    maxInputTokens: z.number().int().positive().optional(),
+    maxOutputTokens: z.number().int().positive().optional(),
+    maxToolCalls: z.number().int().positive().optional(),
+  })
+  .strict()
+  .refine((c) => Object.keys(c).length > 0, {
+    message: 'cost 帧至少要声明一个预算上限（maxRequests / maxInputTokens / maxOutputTokens / maxToolCalls）',
+  })
+
 const frames = z
   .object({
     action: actionFrame.optional(),
     failure: z.array(failureRule).optional(),
     claim: z.array(claimRule).optional(),
+    cost: costFrame.optional(),
   })
   .strict()
   .superRefine((f, ctx) => {
@@ -143,7 +165,8 @@ const frames = z
       (f.action !== undefined ? 1 : 0) +
       (f.failure?.length ?? 0) +
       (f.claim?.length ?? 0) +
-      (f.action?.guards?.length ?? 0)
+      (f.action?.guards?.length ?? 0) +
+      (f.cost !== undefined ? 1 : 0)
     if (declared === 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '契约至少要声明一个 check' })
     }
@@ -161,6 +184,11 @@ export const ContractSchema = z
     schema_version: z.literal(CONTRACT_SCHEMA_VERSION),
     task: z.string().min(1),
     frames,
+    /**
+     * 隐私开关（导入期消费，verify 不读）：true = 导入时保留工具输出原文；
+     * 默认 false —— 大 output 只存 digest + 摘要（见 events.toolCompleted.output_truncated）。
+     */
+    retainRawContent: z.boolean().optional(),
   })
   .strict()
 
@@ -170,3 +198,4 @@ export type ContractFailureRule = z.infer<typeof failureRule>
 export type ContractClaimRule = z.infer<typeof claimRule>
 export type ContractValueCondition = z.infer<typeof valueCondition>
 export type ContractGuard = z.infer<typeof guardRule>
+export type ContractCostFrame = z.infer<typeof costFrame>

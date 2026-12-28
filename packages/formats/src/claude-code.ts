@@ -1,6 +1,7 @@
 import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat/core'
-import type { ImportResult } from './types.js'
-import { isObject, num, str, timeOf, type EventBody } from './util.js'
+import type { ImportOptions, ImportResult } from './types.js'
+import { isObject, num, str, timeOf, type EventBody, type RedactionRules } from './util.js'
+import { applyImportPrivacy } from './pi.js'
 
 /**
  * Claude Code 导入：hook 原始记录 + transcript（session JSONL）两路合并。
@@ -25,6 +26,10 @@ export interface ClaudeCodeInput {
   hooksText: string
   /** transcript 文本；缺省时退化为只用 hook（captured_at 当时间、按到达顺序排、无 usage） */
   transcriptText?: string
+  /** 工具 output 序列化后超过该字符数只存 digest + 摘要；不传 = 保留原文 */
+  maxOutputChars?: number
+  /** 脱敏规则；提供后 prompt / input / output / error / claim 内容逐值应用 */
+  redact?: RedactionRules
 }
 
 /** hook-only 事件在排序里的 order 基数：同一毫秒时排在 transcript 行序之后 */
@@ -460,5 +465,8 @@ export function importClaudeCode(input: ClaudeCodeInput): ImportResult {
     ...item.body,
   }) as Event)
 
-  return { events, notes }
+  // R2.5：脱敏在前（digest / 摘要对脱敏后的内容计算），大对象摘要在后
+  const privacyOptions: ImportOptions = { maxOutputChars: input.maxOutputChars, redact: input.redact }
+  const processed = applyImportPrivacy(events, privacyOptions, notes)
+  return { events: processed, notes }
 }

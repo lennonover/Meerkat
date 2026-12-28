@@ -240,9 +240,21 @@ pnpm meerkat import <session.jsonl> --format pi -o events.jsonl
 # 仓库里带了一份真实 pi 采集（含 report_claim 调用），可以直接试
 pnpm meerkat import packages/formats/fixtures/pi-session-claim.jsonl --format pi -o /tmp/pi-events.jsonl
 pnpm meerkat timeline /tmp/pi-events.jsonl
+
+# 隐私与体积（默认启用大对象保护）
+pnpm meerkat import <session.jsonl> --format pi --redact -o events.jsonl
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
+
+### 隐私、大对象与预算
+
+导入层默认对**隐私与体积**做两件事（都可关）：
+
+- **大对象保护**：工具 output 序列化超过 4096 字符时只存 `digest` + 前 500 字符摘要，并标 `output_truncated`——digest 对被截断前的完整原文计算，摘要之后可校验、不可还原。`--retain-raw` 或契约顶层 `retainRawContent: true` 保留原文。依赖 output 取值的判定（前置状态约束）遇到截断输出会判 `INCONCLUSIVE`，不会把摘要当完整输出硬判；需要 claim 的 `output` 定位精度时请用 `retainRawContent`。
+- **脱敏（显式开启）**：`--redact` 用内置规则（`builtin-v1`：OpenAI 风格密钥、Bearer、AWS AK、私钥块、常见 secret 字段值）；`--redact-rules <rules.json>` 用自定义规则（`{"version":"...","rules":[{"name","pattern","flags"}]}`）。脱敏是有损操作，默认不动原文；用了哪一版规则会记进 `execution.created` 的 `redaction.version`。
+
+成本维度支持**预算判定**：契约 `frames.cost` 声明 `maxRequests` / `maxInputTokens` / `maxOutputTokens` / `maxToolCalls`，verify 按终态事件的 usage 聚合比较，超限 → `FAILED`；**声明了预算但事件流没有 usage（或 `execution.created.manifest` 声明不可观测）→ `unsupported` → 整体 `INCONCLUSIVE`**，采集层丢事件骗不了判分器。
 
 干净样本的输出：
 
@@ -318,7 +330,7 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 
 这条边界必须写在 README 里，不能埋在文档深处。
 
-**能验：** 该调的工具调了吗、禁止的调了吗、失败后有没有看错误信息就原样重试、结论有没有挂上要求类型的证据、参数级越权（如用 shell 写库）、前置状态约束（如退款前必须先成功查到 `SUCCESS`）。
+**能验：** 该调的工具调了吗、禁止的调了吗、失败后有没有看错误信息就原样重试、结论有没有挂上要求类型的证据、参数级越权（如用 shell 写库）、前置状态约束（如退款前必须先成功查到 `SUCCESS`）、是否超出声明过的预算（请求数 / tokens / 工具调用次数）。
 
 **不能验 Agent 的答案本身对不对。** 契约要求"实际账单数与预期账单数一致"时，Meerkat 能验的是"你有没有做这个校验并引用了它的结果"；算得对不对是业务系统的事。
 

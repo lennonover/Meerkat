@@ -1,8 +1,8 @@
 import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat/core'
 import { CLAIM_TOOL_NAME, parseClaimArgs } from './claim.js'
 import { resolveEvidence, type TrailRecord } from './locate.js'
-import { isObject, num, str, timeOf, type EventBody } from './util.js'
-import type { ImportResult } from './types.js'
+import { compileRedaction, isObject, num, redactEvents, str, timeOf, truncateToolOutputs, type EventBody } from './util.js'
+import type { ImportOptions, ImportResult } from './types.js'
 
 /**
  * pi coding agent 的 session JSONL → Meerkat 事件流。
@@ -38,7 +38,7 @@ function textOf(content: unknown): string {
   return parts.join('\n')
 }
 
-export function importPiSession(text: string): ImportResult {
+export function importPiSession(text: string, options: ImportOptions = {}): ImportResult {
   const notes: string[] = []
   const records: PiEntry[] = []
   text.split('\n').forEach((line, index) => {
@@ -329,5 +329,24 @@ export function importPiSession(text: string): ImportResult {
     notes.push('本次执行没有调用 report_claim —— claim 维度会判 INCONCLUSIVE（需要加载 claim 扩展）')
   }
 
-  return { events, notes }
+  // R2.5：脱敏在前（digest / 摘要对脱敏后的内容计算），大对象摘要在后
+  const processed = applyImportPrivacy(events, options, notes)
+  return { events: processed, notes }
+}
+
+/** 导入收尾：脱敏 → 大 output 摘要化。两个导入器共用同一顺序。 */
+export function applyImportPrivacy(events: Event[], options: ImportOptions, notes: string[]): Event[] {
+  let result = events
+  if (options.redact !== undefined) {
+    result = redactEvents(result, compileRedaction(options.redact))
+    notes.push(`已按规则 ${options.redact.version} 脱敏`)
+  }
+  if (options.maxOutputChars !== undefined) {
+    const { events: truncated, truncatedCount } = truncateToolOutputs(result, options.maxOutputChars)
+    result = truncated
+    if (truncatedCount > 0) {
+      notes.push(`${truncatedCount} 条工具输出超过 ${options.maxOutputChars} 字符，只存 digest + 摘要（output_truncated）`)
+    }
+  }
+  return result
 }

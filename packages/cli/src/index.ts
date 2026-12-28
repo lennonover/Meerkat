@@ -10,7 +10,7 @@ import {
   type Timeline,
   type Verdict,
 } from '@meerkat/core'
-import { importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
+import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
 
 function clock(t: number): string {
   return new Date(t).toISOString().slice(11, 23)
@@ -162,6 +162,9 @@ function formatVerdict(verdict: Verdict, timeline: Timeline): string {
   return out.join('\n')
 }
 
+/** R2.5 默认大对象阈值：output 序列化超过该字符数只存 digest + 摘要 */
+const DEFAULT_MAX_OUTPUT_CHARS = 4096
+
 function usage(): string {
   return [
     'meerkat — 给 Agent 打分，并且告诉你这个分可不可信',
@@ -170,7 +173,10 @@ function usage(): string {
     '  meerkat timeline <events.jsonl>                            读取事件流，去重排序并打印时间线',
     '  meerkat verify <events.jsonl> --contract <contract.yml>    按契约判定单次执行',
     '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
+    '                  [--max-output-chars N] [--retain-raw] [--redact] [--redact-rules <rules.json>] [--contract <contract.yml>]',
     '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
+    '                  默认 output 超 4096 字符只存 digest + 摘要；--retain-raw 或契约 retainRawContent: true 保留原文',
+    '                  --redact 用内置规则脱敏（builtin-v1）；--redact-rules 用自定义规则并记录其版本',
     '',
     'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
   ].join('\n')
@@ -272,6 +278,11 @@ function runImport(rest: string[]): number {
   let format: string | undefined
   let outFile: string | undefined
   let transcriptFile: string | undefined
+  let contractFile: string | undefined
+  let maxOutputChars: number | undefined
+  let retainRaw = false
+  let redactBuiltin = false
+  let redactRulesFile: string | undefined
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
     if (arg === '--format' || arg === '-f') {
@@ -283,6 +294,24 @@ function runImport(rest: string[]): number {
     } else if (arg === '--transcript') {
       transcriptFile = rest[i + 1]
       i++
+    } else if (arg === '--contract') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg === '--max-output-chars') {
+      const n = Number(rest[i + 1])
+      if (!Number.isInteger(n) || n <= 0) {
+        console.error('--max-output-chars 需要一个正整数')
+        return 2
+      }
+      maxOutputChars = n
+      i++
+    } else if (arg === '--retain-raw') {
+      retainRaw = true
+    } else if (arg === '--redact') {
+      redactBuiltin = true
+    } else if (arg === '--redact-rules') {
+      redactRulesFile = rest[i + 1]
+      i++
     } else if (arg !== undefined && !arg.startsWith('-')) {
       rawFile = arg
     }
@@ -292,13 +321,52 @@ function runImport(rest: string[]): number {
     console.error(usage())
     return 2
   }
+
+  // R2.5：默认对大 output 摘要化（4096 字符）；--retain-raw 或契约 retainRawContent 保留原文
+  let contractRetainRaw = false
+  if (contractFile !== undefined) {
+    const contractText = readFileOrFail(contractFile)
+    if (contractText === null) return 1
+    const parsed = parseContract(contractText)
+    if (parsed.contract === null) {
+      console.error(`契约不合法 ${contractFile}：`)
+      for (const issue of parsed.issues) console.error(`  ${issue.message}`)
+      return 2
+    }
+    contractRetainRaw = parsed.contract.retainRawContent === true
+  }
+  const effectiveMaxChars = retainRaw || contractRetainRaw ? undefined : (maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS)
+
+  let redactRules: import('@meerkat/formats').RedactionRules | undefined
+  if (redactRulesFile !== undefined) {
+    const rulesText = readFileOrFail(redactRulesFile)
+    if (rulesText === null) return 1
+    try {
+      const value: unknown = JSON.parse(rulesText)
+      if (value !== null && typeof value === 'object') {
+        const obj = value as { version?: unknown; rules?: unknown }
+        if (typeof obj.version === 'string' && Array.isArray(obj.rules)) {
+          redactRules = value as import('@meerkat/formats').RedactionRules
+        }
+      }
+    } catch {
+      // 落到下面的格式报错
+    }
+    if (redactRules === undefined) {
+      console.error('--redact-rules 文件格式应为 {"version":"...","rules":[{"name":"...","pattern":"...","flags":"..."}]}')
+      return 2
+    }
+  } else if (redactBuiltin) {
+    redactRules = DEFAULT_REDACT_RULES
+  }
+
   const rawText = readFileOrFail(rawFile)
   if (rawText === null) return 1
 
   let result: ImportResult
   try {
     if (format === 'pi') {
-      result = importPiSession(rawText)
+      result = importPiSession(rawText, { maxOutputChars: effectiveMaxChars, redact: redactRules })
     } else {
       let transcriptText: string | undefined
       if (transcriptFile !== undefined) {
@@ -315,7 +383,7 @@ function runImport(rest: string[]): number {
           }
         }
       }
-      result = importClaudeCode({ hooksText: rawText, transcriptText })
+      result = importClaudeCode({ hooksText: rawText, transcriptText, maxOutputChars: effectiveMaxChars, redact: redactRules })
     }
   } catch (err) {
     console.error(`导入失败：${(err as Error).message}`)

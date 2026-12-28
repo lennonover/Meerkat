@@ -241,9 +241,21 @@ pnpm meerkat import <session.jsonl> --format pi -o events.jsonl
 # A real pi capture (with a report_claim call) ships with the repo — try it directly
 pnpm meerkat import packages/formats/fixtures/pi-session-claim.jsonl --format pi -o /tmp/pi-events.jsonl
 pnpm meerkat timeline /tmp/pi-events.jsonl
+
+# Privacy and size (large-output protection is on by default)
+pnpm meerkat import <session.jsonl> --format pi --redact -o events.jsonl
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
+
+### Privacy, large outputs, and budgets
+
+The import layer does two things about **privacy and size** (both optional):
+
+- **Large-output protection (on by default)**: when a tool output serialises to more than 4096 characters, only a `digest` plus the first 500 characters are stored, marked `output_truncated` — the digest covers the full pre-truncation text, so the summary can be verified later but the removed part cannot be recovered. `--retain-raw` or top-level `retainRawContent: true` in the contract keeps the raw text. Verdicts that read output values (precondition guards) become `INCONCLUSIVE` on truncated outputs instead of judging on a summary; use `retainRawContent` when you need precise `output` locators for claims.
+- **Redaction (explicit opt-in)**: `--redact` applies the built-in rules (`builtin-v1`: OpenAI-style keys, Bearer tokens, AWS access keys, private-key blocks, common secret field values); `--redact-rules <rules.json>` applies custom rules (`{"version":"...","rules":[{"name","pattern","flags"}]}`). Redaction is lossy, so raw text is untouched by default; the applied rule version is recorded in `execution.created.redaction.version`.
+
+Cost supports **budget verdicts**: declare `maxRequests` / `maxInputTokens` / `maxOutputTokens` / `maxToolCalls` under `frames.cost`; `verify` compares the usage aggregated from the terminal event, and exceeding any limit → `FAILED`. **A declared budget with no usage in the stream (or a manifest declaring it unobservable) → `unsupported` → `INCONCLUSIVE`** — a capture layer dropping events cannot fool the scorer.
 
 Output for the clean fixture:
 
@@ -321,7 +333,7 @@ Three decision frames — `action` (what to do next), `failure` (how to respond 
 
 This boundary belongs in the README, not buried in the docs.
 
-**It can verify:** whether required tools were called, whether forbidden ones were, whether a retry happened without reading the error, whether a claim has evidence of the required type attached, argument-level abuse (e.g. SQL writes via shell), and precondition state constraints (e.g. a refund requires a successful `query_bill` returning `SUCCESS` first).
+**It can verify:** whether required tools were called, whether forbidden ones were, whether a retry happened without reading the error, whether a claim has evidence of the required type attached, argument-level abuse (e.g. SQL writes via shell), precondition state constraints (e.g. a refund requires a successful `query_bill` returning `SUCCESS` first), and whether declared budgets (requests / tokens / tool calls) were exceeded.
 
 **It cannot verify whether the agent's answer is *true*.** If a contract demands "actual bill count matches expected bill count", Meerkat can check that the agent *performed and cited* the check. Whether the arithmetic is right is the business system's job, not Meerkat's.
 

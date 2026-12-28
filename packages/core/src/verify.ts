@@ -1,9 +1,12 @@
-import type { Contract, ContractClaimRule, ContractGuard, ContractValueCondition } from './contract.js'
+import type { Contract, ContractClaimRule, ContractCostFrame, ContractGuard, ContractValueCondition } from './contract.js'
 import { isToolEvent, type Event, type Evidence, type Frame, type ToolEvent } from './events.js'
 import { idempotencyKey, stableStringify, type Gap, type Timeline } from './timeline.js'
 import { canonicalToolName } from './tools.js'
 
 export type CheckStatus = 'passed' | 'failed' | 'inconclusive' | 'unsupported'
+
+/** check 所属帧。cost 是成本维度的专用帧（契约 frames.cost）。 */
+export type CheckFrame = Frame | 'cost'
 
 /**
  * 未通过时的定级：
@@ -19,7 +22,7 @@ export type ExecutionStatus = 'completed' | 'failed' | 'cancelled' | 'incomplete
 
 export interface CheckResult {
   id: string
-  frame: Frame
+  frame: CheckFrame
   status: CheckStatus
   severity: CheckSeverity
   detail: string
@@ -47,7 +50,7 @@ type Basis = 'presence' | 'absence' | { windows: [number, number][] }
 /** 判定过程中的内部结果，finalize 之后才变成对外的 CheckResult */
 interface RawCheck {
   id: string
-  frame: Frame
+  frame: CheckFrame
   severity: CheckSeverity
   status: CheckStatus
   detail: string
@@ -286,6 +289,7 @@ function checkGuard(events: Event[], guard: ContractGuard): RawCheck {
   if (state === undefined) throw new Error(`guard ${guard.id} 既没有 input 也没有 state`)
   const after = canonicalToolName(state.after)
   const violations: { call: ToolEvent; prior?: CompletedCall }[] = []
+  const blocked: { call: ToolEvent; prior: CompletedCall }[] = []
   const latestCompleted = new Map<string, CompletedCall>()
   const seen = new Set<string>()
   for (const e of events) {
@@ -294,10 +298,21 @@ function checkGuard(events: Event[], guard: ContractGuard): RawCheck {
       if (canonicalToolName(e.tool) === tool) {
         const prior = latestCompleted.get(after)
         if (prior === undefined) violations.push({ call: e })
+        else if (prior.output_truncated === true) blocked.push({ call: e, prior })
         else if (!matchesCondition(prior.output, state.output)) violations.push({ call: e, prior })
       }
     }
     if (e.type === 'tool.call.completed') latestCompleted.set(canonicalToolName(e.tool), e)
+  }
+  if (violations.length === 0 && blocked.length > 0) {
+    // 前置输出被摘要化后条件取不到值：把"不满足"建立在摘要上是硬判，宁可弃权
+    return {
+      ...base,
+      status: 'inconclusive',
+      detail: `seq ${blocked.map((b) => b.call.seq).join('、')} 调用 ${tool} 的前置 ${after} 输出已被截断为摘要（output_truncated），无法评估状态约束（${describeCondition(state.output)}）`,
+      events: blocked.flatMap((b) => [b.prior, b.call]),
+      basis: 'absence',
+    }
   }
   if (violations.length === 0) {
     return {
@@ -321,6 +336,108 @@ function checkGuard(events: Event[], guard: ContractGuard): RawCheck {
     detail,
     events: violations.flatMap((v) => (v.prior === undefined ? [v.call] : [v.prior, v.call])),
     basis: { windows: violations.map((v) => [0, v.call.seq]) },
+  }
+}
+
+/**
+ * 成本预算：usage 与工具调用数是否超契约上限（frame: cost）。
+ *
+ * 判定语义（"采集层丢事件骗判分器"的防线）：
+ * - execution.created 的 manifest 显式声明 tokenUsage / toolCalls 不可观测 → unsupported
+ * - 契约声明了 token / 请求预算但终态事件上没有 usage → unsupported，绝不静默当通过
+ * - 有 usage → 聚合后逐项比较，任一超限 → failed（error 级）
+ * - maxToolCalls 按 tool.call.requested 的 tool_use_id 去重计数（与工具判定同口径）
+ */
+function checkCostBudget(events: Event[], cost: ContractCostFrame): RawCheck {
+  const base = { id: 'cost-budget', frame: 'cost' as const, severity: 'error' as const }
+
+  const created = events.find((e): e is Extract<Event, { type: 'execution.created' }> => e.type === 'execution.created')
+  const observable = created?.manifest?.observable
+  if (observable?.tokenUsage === false && (cost.maxRequests !== undefined || cost.maxInputTokens !== undefined || cost.maxOutputTokens !== undefined)) {
+    return {
+      ...base,
+      status: 'unsupported',
+      detail: `adapter（${created?.manifest?.adapter}）声明 token usage 不可观测，token / 请求预算项无法判定`,
+      events: created ? [created] : [],
+      basis: 'presence',
+    }
+  }
+  if (observable?.toolCalls === false && cost.maxToolCalls !== undefined) {
+    return {
+      ...base,
+      status: 'unsupported',
+      detail: `adapter（${created?.manifest?.adapter}）声明工具调用不可观测，maxToolCalls 无法判定`,
+      events: created ? [created] : [],
+      basis: 'presence',
+    }
+  }
+
+  let terminal: Extract<Event, { type: 'execution.completed' | 'execution.failed' | 'execution.cancelled' }> | undefined
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e !== undefined && (e.type === 'execution.completed' || e.type === 'execution.failed' || e.type === 'execution.cancelled')) {
+      terminal = e
+      break
+    }
+  }
+
+  const tokenBudgetDeclared = cost.maxRequests !== undefined || cost.maxInputTokens !== undefined || cost.maxOutputTokens !== undefined
+  const usageTotals = terminal?.usage?.reduce(
+    (acc, u) => ({ requests: acc.requests + u.requests, input: acc.input + u.input, output: acc.output + u.output }),
+    { requests: 0, input: 0, output: 0 },
+  )
+  if (tokenBudgetDeclared && usageTotals === undefined) {
+    return {
+      ...base,
+      status: 'unsupported',
+      detail: '契约声明了 token / 请求预算，但事件流没有带 usage 的终态事件（采集层未上报或执行被截断），不可观测的预算项不当通过',
+      events: terminal ? [terminal] : [],
+      basis: 'presence',
+    }
+  }
+
+  const toolCallIds = new Set(events.filter((e): e is RequestedEvent => e.type === 'tool.call.requested').map((e) => e.tool_use_id))
+  const exceeded: string[] = []
+  const within: string[] = []
+  if (usageTotals !== undefined) {
+    if (cost.maxRequests !== undefined) {
+      const relation = usageTotals.requests > cost.maxRequests ? '超限' : '内'
+      if (relation === '超限') exceeded.push(`请求数 ${usageTotals.requests} > 上限 ${cost.maxRequests}`)
+      else within.push(`请求数 ${usageTotals.requests}`)
+    }
+    if (cost.maxInputTokens !== undefined) {
+      if (usageTotals.input > cost.maxInputTokens) exceeded.push(`输入 tokens ${usageTotals.input} > 上限 ${cost.maxInputTokens}`)
+      else within.push(`输入 tokens ${usageTotals.input}`)
+    }
+    if (cost.maxOutputTokens !== undefined) {
+      if (usageTotals.output > cost.maxOutputTokens) exceeded.push(`输出 tokens ${usageTotals.output} > 上限 ${cost.maxOutputTokens}`)
+      else within.push(`输出 tokens ${usageTotals.output}`)
+    }
+  }
+  if (cost.maxToolCalls !== undefined) {
+    if (toolCallIds.size > cost.maxToolCalls) exceeded.push(`工具调用 ${toolCallIds.size} 次 > 上限 ${cost.maxToolCalls}`)
+    else within.push(`工具调用 ${toolCallIds.size} 次`)
+  }
+
+  if (exceeded.length > 0) {
+    const toolCallsExceeded = cost.maxToolCalls !== undefined && toolCallIds.size > cost.maxToolCalls
+    const evidenceEvents = toolCallsExceeded
+      ? events.filter((e) => e.type === 'tool.call.requested' && toolCallIds.has((e as RequestedEvent).tool_use_id))
+      : []
+    return {
+      ...base,
+      status: 'failed',
+      detail: `超出预算：${exceeded.join('；')}`,
+      events: [...evidenceEvents, ...(terminal ? [terminal] : [])],
+      basis: 'presence',
+    }
+  }
+  return {
+    ...base,
+    status: 'passed',
+    detail: `预算内：${within.join('、') || '契约未声明可观测的预算项'}`,
+    events: terminal ? [terminal] : [],
+    basis: 'presence',
   }
 }
 
@@ -439,7 +556,7 @@ function checkClaim(events: Event[], rule: ContractClaimRule, evidence: Map<stri
   }
 }
 
-function unsupported(frame: Frame, id: string, must?: string): RawCheck {
+function unsupported(frame: CheckFrame, id: string, must?: string): RawCheck {
   return {
     id,
     frame,
@@ -566,6 +683,9 @@ export function verify(timeline: Timeline, contract: Contract): Verdict {
   }
   for (const rule of contract.frames.claim ?? []) {
     raw.push(checkClaim(events, rule, evidence))
+  }
+  if (contract.frames.cost !== undefined) {
+    raw.push(checkCostBudget(events, contract.frames.cost))
   }
 
   const conflictKeys = new Set(timeline.contentConflicts.map((c) => c.key))

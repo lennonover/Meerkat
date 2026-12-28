@@ -78,6 +78,34 @@ export const ModelUsageSchema = z.object({
 })
 export type ModelUsage = z.infer<typeof ModelUsageSchema>
 
+/**
+ * Adapter 能力声明。判定引擎读它决定哪些 check 能判、哪些只能判 unsupported。
+ *
+ * 不可观测的字段必须显式为 false —— 绝不能静默当通过。
+ */
+export const CapabilityManifestSchema = z.object({
+  adapter: z.string().min(1),
+  version: z.string().min(1),
+  frames: z.array(FrameSchema),
+  observable: z.object({
+    toolCalls: z.boolean(),
+    toolResults: z.boolean(),
+    claims: z.boolean(),
+    modelCalls: z.boolean(),
+    tokenUsage: z.boolean(),
+    fileChanges: z.boolean(),
+  }),
+  /** 是否支持拦截。注意：只拦工具调用边界，拦不住工具内部行为。 */
+  enforce: z.boolean(),
+})
+export type CapabilityManifest = z.infer<typeof CapabilityManifestSchema>
+
+/**
+ * 脱敏声明：导入时用了哪一版脱敏规则。规则本身不入事件流（含正则即可复现），
+ * 但审计方必须知道"这份录像看过哪些字段"，版本号用于追溯规则变更。
+ */
+const redactionInfo = z.object({ version: z.string().min(1) }).strict()
+
 const base = {
   schema_version: z.number().int().positive(),
   /**
@@ -97,6 +125,8 @@ const executionCreated = z.object({
   cwd: z.string().optional(),
   model: z.string().optional(),
   source: z.string().optional(),
+  manifest: CapabilityManifestSchema.optional(),
+  redaction: redactionInfo.optional(),
 })
 
 const executionStarted = z.object({
@@ -126,6 +156,13 @@ const toolCompleted = z.object({
   input: JsonValueSchema,
   output: JsonValueSchema,
   evidence: EvidenceSchema.optional(),
+  /**
+   * 大对象保护：output 序列化超过导入阈值时只存摘要 + digest，
+   * output_truncated 标记"这不是原文"——依赖 output 取值的状态检查必须降级，
+   * 绝不能把摘要当成完整输出硬判。
+   */
+  output_truncated: z.boolean().optional(),
+  output_digest: z.string().optional(),
 })
 
 const toolFailed = z.object({
@@ -269,25 +306,3 @@ export function isToolEvent(e: Event): e is ToolEvent {
     e.type === 'tool.call.denied'
   )
 }
-
-/**
- * Adapter 能力声明。判定引擎读它决定哪些 check 能判、哪些只能判 INCONCLUSIVE。
- *
- * 不可观测的字段必须显式为 false —— 绝不能静默当通过。
- */
-export const CapabilityManifestSchema = z.object({
-  adapter: z.string().min(1),
-  version: z.string().min(1),
-  frames: z.array(FrameSchema),
-  observable: z.object({
-    toolCalls: z.boolean(),
-    toolResults: z.boolean(),
-    claims: z.boolean(),
-    modelCalls: z.boolean(),
-    tokenUsage: z.boolean(),
-    fileChanges: z.boolean(),
-  }),
-  /** 是否支持拦截。注意：只拦工具调用边界，拦不住工具内部行为。 */
-  enforce: z.boolean(),
-})
-export type CapabilityManifest = z.infer<typeof CapabilityManifestSchema>

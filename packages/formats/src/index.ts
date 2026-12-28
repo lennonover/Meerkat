@@ -1,5 +1,14 @@
-export { importPiSession } from './pi.js'
+export { importPiSession, applyImportPrivacy } from './pi.js'
 export { importClaudeCode, type ClaudeCodeInput } from './claude-code.js'
+export {
+  DEFAULT_REDACT_RULES,
+  compileRedaction,
+  redactEvents,
+  truncateToolOutputs,
+  type RedactionRule,
+  type RedactionRules,
+  type CompiledRedaction,
+} from './util.js'
 export { CLAIM_TOOL_NAME, parseClaimArgs, type ParsedClaim, type ParseClaimResult } from './claim.js'
 export {
   resolveEvidence,
@@ -12,4 +21,4 @@ export {
   type TrailRecord,
   type EvidenceDraft,
 } from './locate.js'
-export type { ImportResult } from './types.js'
+export type { ImportOptions, ImportResult } from './types.js'

@@ -43,12 +43,14 @@ export {
   type ContractClaimRule,
   type ContractValueCondition,
   type ContractGuard,
+  type ContractCostFrame,
 } from './contract.js'
 
 export {
   verify,
   type CheckStatus,
   type CheckSeverity,
+  type CheckFrame,
   type CheckResult,
   type VerdictStatus,
   type ExecutionStatus,
