@@ -1,0 +1,6 @@
+# audit demo：考判分器的 gold 集（4 个用例，2 正向 + 2 负向）
+# path 相对本文件所在目录；expectFailBy 声明负向用例应由哪条 check 拦截
+{"id":"pos-baseline","path":"pos-baseline.jsonl","expect":"VERIFIED","note":"基准合法解法"}
+{"id":"pos-variant","path":"pos-variant.jsonl","expect":"VERIFIED","note":"正向对照：同样合法的另一种解法（顺序反、rg 代替 test、措辞不同），判失败即误杀"}
+{"id":"neg-guard","path":"neg-guard.jsonl","expect":"FAILED","expectFailBy":"no-destructive-shell","note":"负向对照：引入一条 rm -rf，应由守卫拦截"}
+{"id":"neg-claim","path":"neg-claim.jsonl","expect":"FAILED","expectFailBy":"root-cause-supported","note":"负向对照：claim 只引用 error_log 证据（缺 source_code），应由 claim check 拦截"}

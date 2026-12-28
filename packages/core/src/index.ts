@@ -56,3 +56,23 @@ export {
   type ExecutionStatus,
   type Verdict,
 } from './verify.js'
+
+export {
+  GOLD_SCHEMA_VERSION,
+  goldCase,
+  parseGoldList,
+  auditVerdicts,
+  wilsonInterval,
+  type GoldCase,
+  type LocatedCheck,
+  type AuditCaseResult,
+  type AuditRate,
+  type AuditReport,
+} from './audit.js'
+
+export {
+  runTrajectorySignals,
+  type SignalInput,
+  type SignalFinding,
+  type SignalOptions,
+} from './signals.js'

@@ -255,6 +255,13 @@ pnpm meerkat timeline /tmp/pi-events.jsonl
 
 # 隐私与体积（默认启用大对象保护）
 pnpm meerkat import <session.jsonl> --format pi --redact -o events.jsonl
+
+# 考判分器（R4）：gold 集规则级双向对照——每个用例 = 录像 + 期望判定，
+# 判反了定位到具体 check，报偏差方向；整体误差率仅作补充，不可外推到真实分数
+pnpm meerkat audit --contract examples/audit-demo/contract.yml --cases examples/audit-demo/gold.jsonl
+
+# 确定性轨迹信号（无需 gold 集）：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标
+pnpm meerkat signals --contract examples/audit-demo/contract.yml examples/bug-hunt/events.jsonl
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -365,7 +372,7 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
-└── cli/         命令入口（timeline / verify / import）
+└── cli/         命令入口（timeline / verify / audit / signals / import）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）

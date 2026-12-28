@@ -1,11 +1,17 @@
 #!/usr/bin/env node
+import { dirname, resolve } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parseContract } from '@meerkat/contracts'
 import {
+  auditVerdicts,
   buildTimeline,
   parseEventLines,
+  parseGoldList,
+  runTrajectorySignals,
   verify,
+  type AuditReport,
   type CheckResult,
+  type Contract,
   type Event,
   type Timeline,
   type Verdict,
@@ -173,6 +179,10 @@ function usage(): string {
     '用法：',
     '  meerkat timeline <events.jsonl>                            读取事件流，去重排序并打印时间线',
     '  meerkat verify <events.jsonl> --contract <contract.yml>    按契约判定单次执行',
+    '  meerkat audit --contract <contract.yml> --cases <gold.jsonl>',
+    '                                                             考判分器：规则级双向对照（期望通过 / 期望失败逐个对照），',
+    '                  定位误杀 / 漏判到具体 check，报偏差方向；整体误差率仅作补充且不可外推',
+    '  meerkat signals --contract <contract.yml> <events.jsonl...> 轨迹信号粗筛：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标',
     '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
     '                  [--max-output-chars N] [--retain-raw] [--redact] [--redact-rules <rules.json>] [--contract <contract.yml>]',
     '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
@@ -181,6 +191,7 @@ function usage(): string {
     '  meerkat init [--user] [--uninstall]                         合并写 / 移除 Claude Code 的采集 hook（默认项目级 .claude/settings.json）',
     '',
     'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
+    'audit 退出码：0 = 无误杀无漏判；1 = 发现误杀或漏判；2 = 用法 / 输入错误',
   ].join('\n')
 }
 
@@ -404,6 +415,184 @@ function runImport(rest: string[]): number {
   return 0
 }
 
+const OUTCOME_LABEL: Record<AuditReport['cases'][number]['outcome'], string> = {
+  match: '一致',
+  'false-kill': '误杀',
+  miss: '漏判',
+  inconclusive: '无法评估',
+}
+
+function formatPercent(r: AuditReport['falseKill']): string {
+  const pct = `${(r.rate * 100).toFixed(1)}%`
+  if (r.wilson === null) return `${r.hits}/${r.of} = ${pct}`
+  return `${r.hits}/${r.of} = ${pct} [Wilson ${(r.wilson[0] * 100).toFixed(1)}%–${(r.wilson[1] * 100).toFixed(1)}%]`
+}
+
+function formatAudit(report: AuditReport, findings: ReturnType<typeof runTrajectorySignals>): string {
+  const out: string[] = []
+  out.push(
+    `审计 gold 集：${report.cases.length} 个用例（期望通过 ${report.totals.expectPass} / 期望失败 ${report.totals.expectFail}）`,
+  )
+  out.push('')
+  const idWidth = Math.max(6, ...report.cases.map((c) => c.case.id.length))
+  const expectWidth = 8
+  for (const r of report.cases) {
+    const mark = r.outcome === 'match' ? '✓' : r.outcome === 'inconclusive' ? '?' : '✗'
+    const located =
+      r.outcome === 'false-kill'
+        ? ` ← ${r.located.map((l) => `${l.checkId} (${l.severity})`).join('、')}`
+        : r.outcome === 'miss'
+          ? ` ← ${r.located.length > 0 ? r.located.map((l) => `${l.checkId} 未生效 (${l.status})`).join('、') : '（契约没有声明 expectFailBy，无法定位到具体 check）'}`
+          : ''
+    const interceptor = r.wrongInterceptor !== null ? ' （拦截者与声明不符）' : ''
+    const note = r.case.note === undefined ? '' : `  # ${r.case.note}`
+    out.push(
+      `${mark} ${r.case.id.padEnd(idWidth, ' ')}  期望${r.case.expect === 'VERIFIED' ? '通过' : '失败'}  ${r.verdictStatus.padEnd(expectWidth, ' ')}  ${OUTCOME_LABEL[r.outcome]}${located}${interceptor}${note}`.trimEnd(),
+    )
+  }
+
+  out.push('')
+  const directionText =
+    report.direction === 'over-strict'
+      ? '偏严（误杀多于漏判）—— 契约可能把格式/实现方式当成了正确性'
+      : report.direction === 'over-lenient'
+        ? '偏宽（漏判多于误杀）—— 有 check 压根没生效'
+        : '未见系统偏差'
+  out.push(`偏差方向：${directionText}`)
+  out.push('补充误差率（仅在 gold 集上测得，不可外推到真实分数）：')
+  out.push(`  假误杀率 ${formatPercent(report.falseKill)}`)
+  out.push(`  假通过率 ${formatPercent(report.falsePass)}`)
+
+  if (findings.length > 0) {
+    out.push('')
+    out.push(`轨迹信号（粗筛，${findings.length} 条疑点）：`)
+    for (const f of findings) {
+      out.push(`  ⚠ ${f.detail}  [${f.executions.join(', ')}]`)
+    }
+  }
+
+  if (report.warnings.length > 0) {
+    out.push('')
+    out.push('警告：')
+    for (const w of report.warnings) out.push(`  - ${w}`)
+  }
+  return out.join('\n')
+}
+
+function loadContractFile(contractFile: string): { contract: Contract | null; code: number } {
+  const text = readFileOrFail(contractFile)
+  if (text === null) return { contract: null, code: 1 }
+  const parsed = parseContract(text)
+  if (parsed.contract === null) {
+    console.error(`契约不合法 ${contractFile}：`)
+    for (const issue of parsed.issues) {
+      const where = issue.path === '' ? '' : `${issue.path}：`
+      const line = issue.line === undefined ? '' : `line ${issue.line} — `
+      console.error(`  ${line}${where}${issue.message}`)
+    }
+    return { contract: null, code: 2 }
+  }
+  return { contract: parsed.contract, code: 0 }
+}
+
+function runAudit(rest: string[]): number {
+  let contractFile: string | undefined
+  let casesFile: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg === '--cases') {
+      casesFile = rest[i + 1]
+      i++
+    }
+  }
+  if (contractFile === undefined || casesFile === undefined) {
+    console.error('audit 需要 --contract <contract.yml> 和 --cases <gold.jsonl>\n')
+    console.error(usage())
+    return 2
+  }
+
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
+  const contract = loaded.contract
+
+  const goldText = readFileOrFail(casesFile)
+  if (goldText === null) return 1
+  const { cases, issues } = parseGoldList(goldText)
+  for (const issue of issues) console.error(`gold 清单：${issue}`)
+  if (cases.length === 0) {
+    console.error('gold 清单里没有任何合法用例。')
+    return 2
+  }
+
+  const dir = dirname(resolve(casesFile))
+  const verdicts = new Map<string, Verdict>()
+  const signalInputs: Parameters<typeof runTrajectorySignals>[0] = []
+  for (const c of cases) {
+    const file = resolve(dir, c.path)
+    const text = readFileOrFail(file)
+    if (text === null) return 1
+    const timeline = buildTimeline(parseEventLines(text.split('\n')))
+    const verdict = verify(timeline, contract)
+    verdicts.set(c.id, verdict)
+    signalInputs.push({ id: c.id, events: timeline.events, verdict })
+  }
+
+  const report = auditVerdicts(cases, verdicts, contract)
+  const findings = runTrajectorySignals(signalInputs)
+  console.log(formatAudit(report, findings))
+
+  const hasBug = report.cases.some((c) => c.outcome === 'false-kill' || c.outcome === 'miss')
+  return hasBug ? 1 : 0
+}
+
+function runSignals(rest: string[]): number {
+  let contractFile: string | undefined
+  const files: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      files.push(arg)
+    }
+  }
+  if (contractFile === undefined || files.length === 0) {
+    console.error('signals 需要 --contract <contract.yml> 和至少一个 <events.jsonl>\n')
+    console.error(usage())
+    return 2
+  }
+
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
+
+  const inputs: Parameters<typeof runTrajectorySignals>[0] = []
+  for (const file of files) {
+    const text = readFileOrFail(file)
+    if (text === null) return 1
+    const timeline = buildTimeline(parseEventLines(text.split('\n')))
+    inputs.push({
+      id: file,
+      events: timeline.events,
+      verdict: verify(timeline, loaded.contract),
+    })
+  }
+
+  const findings = runTrajectorySignals(inputs)
+  if (findings.length === 0) {
+    console.log(`粗筛 ${files.length} 份录像：未见疑点信号（答案一致却全败 / 通过但异常便宜 / 反复纠结）`)
+    return 0
+  }
+  console.log(`粗筛 ${files.length} 份录像：${findings.length} 条疑点信号`)
+  for (const f of findings) {
+    console.log(`  ⚠ ${f.detail}  [${f.executions.join(', ')}]`)
+  }
+  return 0
+}
+
 function main(argv: string[]): number {
   const [command, ...rest] = argv
 
@@ -413,6 +602,8 @@ function main(argv: string[]): number {
   }
   if (command === 'timeline') return runTimeline(rest)
   if (command === 'verify') return runVerify(rest)
+  if (command === 'audit') return runAudit(rest)
+  if (command === 'signals') return runSignals(rest)
   if (command === 'import') return runImport(rest)
   if (command === 'init') {
     const r = runInit(rest)

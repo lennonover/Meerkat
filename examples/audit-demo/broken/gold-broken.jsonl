@@ -1,0 +1,3 @@
+# 演示：用坏契约跑同一批录像，audit 应报误杀并定位到 no-destructive-shell
+{"id":"pos-baseline","path":"../pos-baseline.jsonl","expect":"VERIFIED","note":"同一份合法录像"}
+{"id":"pos-variant","path":"../pos-variant.jsonl","expect":"VERIFIED","note":"同一份合法变体"}

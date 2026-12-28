@@ -257,6 +257,16 @@ pnpm meerkat timeline /tmp/pi-events.jsonl
 
 # Privacy and size (large-output protection is on by default)
 pnpm meerkat import <session.jsonl> --format pi --redact -o events.jsonl
+
+# Audit the scorer itself (R4): rule-level bidirectional contrast on a gold set —
+# each case is a recording plus the expected verdict; a wrong verdict is located
+# to the specific check, with a bias direction. Aggregate error rates are
+# supplementary only and must not be extrapolated to real scores.
+pnpm meerkat audit --contract examples/audit-demo/contract.yml --cases examples/audit-demo/gold.jsonl
+
+# Deterministic trajectory signals (no gold set needed): identical answers that
+# all failed / suspiciously cheap passes / repeated thrashing on one target
+pnpm meerkat signals --contract examples/audit-demo/contract.yml examples/bug-hunt/events.jsonl
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
@@ -364,15 +374,17 @@ Two more things it cannot verify: **whether a destructive action was confirmed b
 
 ```
 packages/
-├── core/        pure functions: event model + timeline + contract schema + verifier. Zero I/O, fully unit-testable.
+├── core/        pure functions: event model + timeline + contract schema + verifier + audit + trajectory signals. Zero I/O, fully unit-testable.
 ├── contracts/   contract YAML parse / dump, errors carry field path and line number
 ├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
-└── cli/         command entry (timeline / verify / import)
+└── cli/         command entry (timeline / verify / audit / signals / import)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
+├── audit-demo/              audit the scorer: gold set (2 positive + 2 negative cases)
+│   └── broken/              a deliberately bad guard — audit reports the false kill
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
 

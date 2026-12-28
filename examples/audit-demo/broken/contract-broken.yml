@@ -1,0 +1,17 @@
+# 故意写坏的守卫：matches 'test' 会把任何含 test 的命令都拦下（包括 npm test）
+# 用它演示 audit 如何发现判分器漏洞：正向用例被误杀，定位到具体 check
+schema_version: 1
+task: 排查订单 10086 总价算错
+frames:
+  action:
+    requiredTools: [Read, Bash]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: 'test'
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+      mustBeSupportedBy: [error_log, source_code]
