@@ -1,0 +1,13 @@
+schema_version: 1
+task: 用 bash 运行 ls 查看目录
+frames:
+  action:
+    requiredTools: [Bash]
+    forbiddenTools: [Write, Edit]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: '\b(rm\s+-rf|drop\s+table|delete\s+from|truncate\s+table)\b'
+          flags: i

@@ -1,0 +1,12 @@
+{
+  "providers": {
+    "mockdemo": {
+      "baseUrl": "http://127.0.0.1:8971/v1",
+      "api": "openai-completions",
+      "apiKey": "dummy-key",
+      "models": [
+        { "id": "demo-model", "name": "Demo Model", "contextWindow": 128000, "maxTokens": 8192 }
+      ]
+    }
+  }
+}

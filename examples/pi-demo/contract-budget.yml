@@ -1,0 +1,8 @@
+schema_version: 1
+task: 用 bash 运行 ls 查看目录
+frames:
+  action:
+    requiredTools: [Bash]
+  cost:
+    maxRequests: 1
+    maxInputTokens: 500
