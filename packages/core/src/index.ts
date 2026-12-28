@@ -82,3 +82,15 @@ export {
   candidateInputs,
   type MineCandidate,
 } from './mine.js'
+
+export {
+  buildContractPrompt,
+  parseLlmDraft,
+  synthesizeSamples,
+  parseEvents,
+  type ViolationExample,
+  type PoolTrace,
+  type SynthesizedSample,
+  type SynthesisResult,
+  type LlmDraftParseResult,
+} from './synthesize.js'

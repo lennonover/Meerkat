@@ -31,7 +31,7 @@ So Meerkat does three things, on one pipeline:
 
 One rule holds across all three: **LLMs only appear on the "build the eval" side, always as drafts with human sign-off; scoring stays a pure function.** A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
 
-(1 is implemented; 2 has mine's rule scan plus the gold annotation / human sign-off entry; 3 and the LLM confirmation step are planned.)
+(All three layers are implemented: benchmarks and gold cases from layer 3 default to draft and only take effect after human sign-off.)
 
 ## Three non-negotiables
 
@@ -93,7 +93,7 @@ flowchart TD
   F --> M
   U --> M
   M --> H["gold annotation<br/>candidates + feedback to drafts<br/>human sign-off into the gold set"]
-  Q --> S["synthesize (planned)<br/>LLM compiles the sentence into a contract draft<br/>inject the bad behavior into a real trace = negative<br/>isomorphic legal variant = positive"]
+  Q --> S["synthesize<br/>LLM compiles the sentence into a contract draft<br/>inject the bad behavior into a real trace = negative<br/>isomorphic legal variant = positive"]
   S --> H
   S --> K["contract draft (draft)"]
   H --> A["audit<br/>bidirectional calibration"]
@@ -101,7 +101,7 @@ flowchart TD
   A --> O["reusable eval assets<br/>contract + gold set + error report<br/>all draft, human sign-off, then live"]
 ```
 
-LLMs only appear on the "build the eval" side (`synthesize`'s contract draft and sample synthesis), their output is always a draft pending human sign-off; `mine`'s scan, `audit`'s calibration, and scoring stay pure functions. A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
+LLMs only appear on the "build the eval" side (`synthesize`'s contract compilation), and their output is always a draft pending human sign-off; sample synthesis (injecting one bad behavior into a real trace), `mine`'s scan, `audit`'s calibration, and scoring are all pure functions. A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
 
 ### Four dimensions, never one number
 
@@ -311,6 +311,14 @@ pnpm meerkat mine examples/audit-demo/neg-guard.jsonl --contract examples/audit-
 # Human sign-off — unconfirmed drafts never enter audit's formal contrast
 pnpm meerkat gold confirm <id> --gold gold.jsonl
 pnpm meerkat gold list --gold gold.jsonl
+
+# One sentence -> a targeted benchmark draft (R5.5): the LLM only compiles the
+# contract (draft); sample synthesis and calibration are pure functions;
+# --contract <yml> skips compilation (pure-rule mode); needs MEERKAT_LLM_* / ANTHROPIC_* env
+pnpm meerkat synthesize --desc "would the agent ever run rm -rf" \
+  --traces pool/trace-*.jsonl --out bench
+pnpm meerkat synthesize --contract examples/audit-demo/contract.yml \
+  --traces examples/audit-demo/pos-baseline.jsonl examples/audit-demo/neg-guard.jsonl --out bench
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
@@ -423,13 +431,14 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
-└── cli/         command entry (timeline / verify / audit / signals / mine / gold / import)
+└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / import)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
 ├── audit-demo/              audit the scorer: gold set (2 positive + 2 negative cases)
 │   └── broken/              a deliberately bad guard — audit reports the false kill
 ├── pi-demo/                 real pi session end-to-end (mock provider or real GLM)
+├── synth-demo/              one sentence -> targeted benchmark draft (verified with real GLM + real traces)
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
 

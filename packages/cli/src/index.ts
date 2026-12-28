@@ -1,25 +1,33 @@
 #!/usr/bin/env node
-import { basename, dirname, relative, resolve } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseContract } from '@meerkat/contracts'
 import {
   auditVerdicts,
+  buildContractPrompt,
   buildTimeline,
   mineCandidates,
   parseEventLines,
+  parseEvents,
   parseGoldList,
+  parseLlmDraft,
   runTrajectorySignals,
+  synthesizeSamples,
   verify,
   type AuditReport,
   type CheckResult,
   type Contract,
   type Event,
+  type GoldCase,
+  type PoolTrace,
   type Timeline,
   type Verdict,
+  type ViolationExample,
 } from '@meerkat/core'
 import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
 import { runInit } from './init.js'
 import { addGoldCase, confirmGoldCase, listGoldCases } from './gold.js'
+import { callLlm, resolveLlmConfig } from './llm.js'
 
 function existsSyncSafe(file: string): boolean {
   try {
@@ -202,6 +210,9 @@ function usage(): string {
     '                                                             手动 / 反馈入口写入 gold 用例（默认草稿，--confirmed 直接生效）',
     '  meerkat gold confirm <id> --gold <gold.jsonl>               把草稿确认为正式用例',
     '  meerkat gold list --gold <gold.jsonl>                       列出 gold 用例（含草稿状态）',
+    '  meerkat synthesize --desc "坏行为描述" --traces <events.jsonl...> [--out <dir>]',
+    '                                                             一句话 + 真实轨迹池 → 针对性基准草稿',
+    '                  （LLM 只做契约编译，产物全部 draft；--contract <yml> 可跳过编译进纯规则模式）',
     '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
     '                  [--max-output-chars N] [--retain-raw] [--redact] [--redact-rules <rules.json>] [--contract <contract.yml>]',
     '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
@@ -787,7 +798,161 @@ function flagValue(args: string[], flag: string): string | undefined {
   return args[index + 1]
 }
 
-function main(argv: string[]): number {
+const SYNTH_USAGE =
+  '用法：meerkat synthesize --desc "我想测哪种坏行为" --traces <events.jsonl...> [--out <dir>] [--gold-out <gold.jsonl>]\n' +
+  '      meerkat synthesize --contract <contract.yml> --traces <events.jsonl...> ...   （纯规则模式：跳过 LLM 编译，用现成契约）'
+
+/**
+ * synthesize（R5.5）：一句话坏行为描述 + 真实轨迹池 → 针对性基准草稿。
+ * LLM 只做契约编译（草稿）；样本合成与校准是纯函数；产物全部 draft。
+ */
+async function runSynthesize(rest: string[]): Promise<number> {
+  let desc: string | undefined
+  let contractFile: string | undefined
+  let outDir = 'synth-bench'
+  let goldOut: string | undefined
+  const traceFiles: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--desc' || arg === '-d') {
+      desc = rest[i + 1]
+      i++
+    } else if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg === '--out') {
+      outDir = rest[i + 1] ?? outDir
+      i++
+    } else if (arg === '--gold-out') {
+      goldOut = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      traceFiles.push(arg)
+    }
+  }
+  if (traceFiles.length === 0 || (desc === undefined && contractFile === undefined)) {
+    console.error(`synthesize 需要 --desc（或 --contract）和至少一个 --traces 轨迹文件\n${SYNTH_USAGE}`)
+    return 2
+  }
+
+  // 1. 契约草稿：LLM 编译或纯规则模式
+  let contract: Contract
+  let examples: Record<string, ViolationExample> = {}
+  if (contractFile !== undefined) {
+    const loaded = loadContractFile(contractFile)
+    if (loaded.contract === null) return loaded.code
+    contract = loaded.contract
+    console.log('纯规则模式：使用现成契约（未调用 LLM）')
+  } else {
+    const cfg = resolveLlmConfig()
+    if (cfg === null) {
+      console.error('没有 LLM 配置。请设置 MEERKAT_LLM_BASE_URL / MEERKAT_LLM_TOKEN / MEERKAT_LLM_MODEL（或 ANTHROPIC_* 三件套），')
+      console.error('或用 --contract <yml> 进入纯规则模式（跳过编译）。\n')
+      return 2
+    }
+    console.log(`调用 LLM 编译契约草稿（${cfg.model}）……`)
+    const called = await callLlm(buildContractPrompt(desc ?? ''), cfg)
+    if (!called.ok) {
+      console.error(`LLM 调用失败：${called.error ?? '未知错误'}`)
+      return 1
+    }
+    const draft = parseLlmDraft(called.text)
+    for (const issue of draft.issues) console.error(`LLM 产物：${issue}`)
+    if (draft.contractYaml === undefined) return 1
+    const parsed = parseContract(draft.contractYaml)
+    if (parsed.contract === null) {
+      console.error('LLM 编译出的契约草稿不合法：')
+      for (const issue of parsed.issues) {
+        const where = issue.path === '' ? '' : `${issue.path}：`
+        console.error(`  ${where}${issue.message}`)
+      }
+      return 1
+    }
+    contract = parsed.contract
+    examples = draft.examples
+    console.log(`契约草稿编译完成（task：${draft.task ?? contract.task}）`)
+  }
+
+  // 2. 载入真实轨迹池
+  const pool: PoolTrace[] = []
+  for (const file of traceFiles) {
+    const text = readFileOrFail(file)
+    if (text === null) return 1
+    const events = parseEvents(text)
+    if (events.length === 0) {
+      console.error(`${file} 没有有效事件，已跳过`)
+      continue
+    }
+    pool.push({ id: basename(file).replace(/\.[^.]+$/, ''), events })
+  }
+  if (pool.length === 0) {
+    console.error('轨迹池为空：没有可用的真实轨迹。')
+    return 1
+  }
+
+  // 3. 合成正负样本（纯函数，无 LLM）
+  const result = synthesizeSamples(pool, contract, examples)
+  for (const s of result.skipped) console.error(`跳过 ${s.checkId}：${s.reason}`)
+  if (result.positiveFrom === null && result.poolDiagnostics.length > 0) {
+    console.error('池诊断（每份真实轨迹对草稿的判定）：')
+    for (const d of result.poolDiagnostics) {
+      console.error(`  ${d.traceId}: ${d.verdict}${d.failingChecks.length > 0 ? ` — 未过：${d.failingChecks.join('、')}` : ''}`)
+    }
+  }
+
+  // 4. 写出基准草稿：契约 + 逐样本事件流 + gold 清单
+  mkdirSync(outDir, { recursive: true })
+  const contractOut = join(outDir, 'contract-draft.yml')
+  writeFileSync(
+    contractOut,
+    `# draft —— 由 meerkat synthesize 生成，人工确认后才能作为正式契约\n${serializeContractDraft(contract)}\n`,
+    'utf8',
+  )
+  const goldFile = goldOut ?? join(outDir, 'gold-draft.jsonl')
+  const cases: GoldCase[] = []
+  for (const sample of result.samples) {
+    const sampleFile = join(outDir, `${sample.id}.jsonl`)
+    writeFileSync(sampleFile, sample.events.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8')
+    const goldValue: GoldCase = {
+      id: sample.id,
+      path: relative(dirname(resolve(goldFile)), resolve(sampleFile)),
+      expect: sample.expect,
+      expectFailBy: sample.expectFailBy,
+      note: `${sample.mutation}（来源：${sample.fromTrace}）`,
+      status: 'draft',
+      source: 'synthesize',
+    }
+    cases.push(goldValue)
+  }
+  writeFileSync(goldFile, cases.map((c) => JSON.stringify(c)).join('\n') + '\n', 'utf8')
+
+  // 5. 校准：audit 双向对照（合成集全部是草稿，这里强制纳入以便当场校准）
+  const verdicts = new Map<string, Verdict>()
+  for (const c of cases) {
+    const text = readFileSync(resolve(dirname(resolve(goldFile)), c.path), 'utf8')
+    const verdict = verify(buildTimeline(parseEventLines(text.split('\n'))), contract)
+    verdicts.set(c.id, verdict)
+  }
+  const report = auditVerdicts(cases, verdicts, contract, { includeDraft: true })
+
+  console.log('')
+  console.log(`基准草稿已写出（全部 draft，人工确认前不生效）：`)
+  console.log(`  契约：${contractOut}`)
+  console.log(`  gold：${goldFile}（${cases.length} 条：正样本 ${result.samples.filter((s) => s.kind === 'positive').length} / 负样本 ${result.samples.filter((s) => s.kind === 'negative').length}）`)
+  console.log('')
+  console.log('校准（audit 双向对照）：')
+  console.log(formatAudit(report, []))
+
+  const hasBug = report.cases.some((c) => c.outcome === 'false-kill' || c.outcome === 'miss')
+  return hasBug ? 1 : 0
+}
+
+/** 契约对象 → YAML 文本。JSON 是 YAML 超集，直接序列化保证无信息丢失 */
+function serializeContractDraft(contract: Contract): string {
+  return JSON.stringify(contract, null, 2)
+}
+
+async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
 
   if (command === undefined || command === '--help' || command === '-h') {
@@ -801,6 +966,7 @@ function main(argv: string[]): number {
   if (command === 'mine') return runMine(rest)
   if (command === 'gold') return runGold(rest)
   if (command === 'import') return runImport(rest)
+  if (command === 'synthesize') return await runSynthesize(rest)
   if (command === 'init') {
     const r = runInit(rest)
     console.log(r.message)
@@ -812,4 +978,6 @@ function main(argv: string[]): number {
   return 2
 }
 
-process.exitCode = main(process.argv.slice(2))
+void main(process.argv.slice(2)).then((code) => {
+  process.exitCode = code
+})

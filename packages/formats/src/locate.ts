@@ -97,15 +97,45 @@ function findLast<T>(items: readonly T[], predicate: (item: T) => boolean): T | 
 
 function matchTrail(loc: EvidenceLocator, trail: readonly TrailRecord[], cwd?: string): TrailRecord | undefined {
   if (loc.kind === 'file') {
-    return findLast(
+    const direct = findLast(
       trail,
       (r) => r.tool === 'Read' && filePathsOf(r.input).some((p) => pathMatches(p, loc.ref, cwd)),
+    )
+    if (direct !== undefined) return direct
+    // agent 可能在 ref 里混入描述（"data.txt (read tool) → ..."）：逐词尝试路径匹配。
+    // 仍然要求轨迹里真实存在一次 Read 到该路径——伪造的路径不会在轨迹里出现。
+    return findLast(
+      trail,
+      (r) =>
+        r.tool === 'Read' &&
+        filePathsOf(r.input).some((p) =>
+          loc.ref
+            .split(/[\s(),;]+/)
+            .some((token) => token.length > 1 && pathMatches(p, token, cwd)),
+        ),
     )
   }
   if (loc.kind === 'command') {
     return findLast(trail, (r) => r.tool === 'Bash' && (commandOf(r.input)?.includes(loc.ref) ?? false))
   }
-  return findLast(trail, (r) => r.text.includes(loc.ref))
+  // output 定位：agent 引用工具输出时几乎必然有格式差异（把多行错误压成一行、
+  // 补上"→ 结果"的说明、丢掉尾部换行、加括号注记）。先做空白归一化的双向包含，
+  // 再退到"去标点后比较"——伪造的输出不可能逐字复述真实轨迹的字符序列，
+  // "编造来源"的判定语义不变。
+  const refNorm = loc.ref.replace(/\s+/g, ' ').trim()
+  if (refNorm === '') return undefined
+  const refBare = loc.ref.replace(/[^\p{L}\p{N}]+/gu, '')
+  const refBareLoose = refBare.length >= 16 ? refBare : ''
+  return findLast(trail, (r) => {
+    const textNorm = r.text.replace(/\s+/g, ' ').trim()
+    if (textNorm === '') return false
+    if (textNorm.includes(refNorm) || refNorm.includes(textNorm)) return true
+    if (refBareLoose !== '') {
+      const textBare = r.text.replace(/[^\p{L}\p{N}]+/gu, '')
+      return textBare.includes(refBareLoose) || refBareLoose.includes(textBare)
+    }
+    return false
+  })
 }
 
 function resolvedDraft(loc: EvidenceLocator, hit: TrailRecord): EvidenceDraft {

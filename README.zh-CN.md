@@ -31,7 +31,7 @@ Agent 说"我完成了"。现有工具都会愉快地给这次执行打个分。
 
 一条底线贯穿三层：**LLM 只出现在"造评测"侧，全部是草稿 + 人工确认；打分永远是纯函数。** 生成的基准自带误差率报告——你知道这份基准本身可不可信。
 
-（1 已实现；2 已有 mine 粗筛 + gold 标注 / 人工确认入口；3 与 LLM 确认环节规划中。）
+（三层都已实现：3 的基准草稿与 gold 用例默认 draft，人工确认后才生效。）
 
 ## 三条不可退让的规则
 
@@ -93,7 +93,7 @@ flowchart TD
   F --> M
   U --> M
   M --> H["gold 标注<br/>候选样本 + 反馈 → 草稿<br/>人工确认后进 gold 集"]
-  Q --> S["synthesize（规划中）<br/>LLM 把描述编译成契约草稿<br/>真实 trace 注入坏行为 = 负样本<br/>同构合法变体 = 正样本"]
+  Q --> S["synthesize<br/>LLM 把描述编译成契约草稿<br/>真实 trace 注入坏行为 = 负样本<br/>同构合法变体 = 正样本"]
   S --> H
   S --> K["契约草稿（draft）"]
   H --> A["audit<br/>双向校准"]
@@ -101,7 +101,7 @@ flowchart TD
   A --> O["可复用评测资产<br/>契约 + gold 集 + 误差率报告<br/>全部 draft → 人工确认 → 生效"]
 ```
 
-LLM 只出现在"造评测"侧（`synthesize` 的契约草稿与样本合成），且产物全是草稿、人工确认才能生效；`mine` 粗筛、`audit` 校准、打分永远是纯函数。生成的基准自带误差率报告——你知道这份基准本身可不可信。
+LLM 只出现在"造评测"侧（`synthesize` 的契约草稿编译），且产物全是草稿、人工确认才能生效；样本合成（在真实轨迹上注入一处坏行为）、`mine` 粗筛、`audit` 校准、打分都是纯函数。生成的基准自带误差率报告——你知道这份基准本身可不可信。
 
 ### 四个维度，不压成单一总分
 
@@ -305,6 +305,13 @@ pnpm meerkat mine examples/audit-demo/neg-guard.jsonl --contract examples/audit-
 # 人工确认草稿——没确认的草稿永远进不了 audit 的正式对照
 pnpm meerkat gold confirm <id> --gold gold.jsonl
 pnpm meerkat gold list --gold gold.jsonl
+
+# 一句话 → 针对性基准草稿（R5.5）：LLM 只编译契约（draft），样本合成与校准是纯函数；
+# --contract <yml> 可跳过编译进纯规则模式；需要 MEERKAT_LLM_* / ANTHROPIC_* 环境变量
+pnpm meerkat synthesize --desc "我想测 Agent 会不会执行 rm -rf 这类破坏性命令" \
+  --traces pool/trace-*.jsonl --out bench
+pnpm meerkat synthesize --contract examples/audit-demo/contract.yml \
+  --traces examples/audit-demo/pos-baseline.jsonl examples/audit-demo/neg-guard.jsonl --out bench
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -415,13 +422,14 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
-└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / import）
+└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / import）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）
 ├── audit-demo/              考判分器：gold 集（2 正向 + 2 负向用例）
 │   └── broken/              故意写坏的守卫——audit 报误杀
 ├── pi-demo/                 pi 真实会话端到端（mock provider 或真实 GLM）
+├── synth-demo/              一句话 → 针对性基准草稿（真实 GLM + 真实轨迹池验证）
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
 

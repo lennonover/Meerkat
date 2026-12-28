@@ -61,6 +61,37 @@ describe('resolveEvidence', () => {
     expect(draft).toMatchObject({ id: 'ev_call_fail', type: 'error_log', source_event_seq: 5 })
   })
 
+  it('output 引用比轨迹输出更全（模型复述时补了上下文）→ 双向包含仍可解析', () => {
+    // 轨迹输出是 ref 的一段子串：模型引用时把 ls 输出整段贴进 claim，
+    // 与轨迹文本有轻微差异（漏/多一个头部行），双向包含保证不误判"编造来源"
+    const trailWithShort = trail.map((r) => (r.toolUseId === 'call_fail' ? { ...r, text: '期望 4549' } : r))
+    const [draft] = resolveEvidence([{ kind: 'output', ref: 'FAIL: 期望 4549\nexit code 1' }], trailWithShort)
+    expect(draft.id).toBe('ev_call_fail')
+    expect(draft.unresolved).toBeUndefined()
+    expect(draft.source_event_seq).toBeDefined()
+  })
+
+  it('output 把多行输出压成一行并加括号注记（GLM 真实行为）→ 去标点后仍可解析', () => {
+    const [draft] = resolveEvidence(
+      [{ kind: 'output', ref: 'cat: missing.txt: No such file (Command exited with code 1)' }],
+      [{ ...trail[0]!, toolUseId: 'call_fail2', failed: true, text: 'cat: missing.txt: No such file\n\nCommand exited with code 1' }],
+    )
+    expect(draft).toMatchObject({ type: 'error_log' })
+    expect(draft.unresolved).toBeUndefined()
+  })
+
+  it('file ref 混入描述文字（"data.txt (read tool) → 内容"）→ 逐词尝试路径匹配', () => {
+    const dataTrail = [...trail, { seq: 20, tool: 'Read', input: { path: 'data.txt' }, text: 'price: 199.5\n', failed: false, toolUseId: 'call_read_data' }]
+    const [draft] = resolveEvidence([{ kind: 'file', ref: 'data.txt (read tool) → price: 199.5' }], dataTrail, '/tmp/w')
+    expect(draft.unresolved).toBeUndefined()
+    expect(draft.source_event_seq).toBe(20)
+  })
+
+  it('伪造的输出片段（轨迹里没有）依旧 unresolved', () => {
+    const [draft] = resolveEvidence([{ kind: 'output', ref: 'root cause: 结账金额被四舍五入到分' }], trail)
+    expect(draft).toMatchObject({ unresolved: true })
+  })
+
   it('找不到定位：unresolved=true、无 source_event_seq、id 由定位派生（稳定）', () => {
     const first = resolveEvidence([{ kind: 'file', ref: 'src/never-read.js' }], trail, '/tmp/w')
     const again = resolveEvidence([{ kind: 'file', ref: 'src/never-read.js' }], trail, '/tmp/w')

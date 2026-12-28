@@ -34,8 +34,8 @@ export const goldCase = z
      * 才算正式用例。缺省视为 confirmed —— 兼容手写的旧清单。
      */
     status: z.enum(['draft', 'confirmed']).optional(),
-    /** 用例来源：手写 / mine 挖出 / 用户反馈标注 */
-    source: z.enum(['hand', 'mine', 'feedback']).optional(),
+    /** 用例来源：手写 / mine 挖出 / 用户反馈标注 / synthesize 生成 */
+    source: z.enum(['hand', 'mine', 'feedback', 'synthesize']).optional(),
     /** 用户反馈原文（source=feedback 时的标注依据；反馈不进事件模型，只作标注来源） */
     feedback: z.string().optional(),
   })
@@ -158,6 +158,7 @@ export function auditVerdicts(
     // required-tools / forbidden-tools 是合成的 check id（每帧一个）
     if (contract.frames.action?.requiredTools?.length) knownCheckIds.add('required-tools')
     if (contract.frames.action?.forbiddenTools?.length) knownCheckIds.add('forbidden-tools')
+    if (contract.frames.cost !== undefined) knownCheckIds.add('cost-budget')
     for (const g of contract.frames.action?.guards ?? []) knownCheckIds.add(g.id)
     for (const f of contract.frames.failure ?? []) knownCheckIds.add(f.id)
     for (const c of contract.frames.claim ?? []) knownCheckIds.add(c.id)
