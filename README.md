@@ -1,7 +1,7 @@
 <div align="center">
   <img src="logo.webp" alt="Meerkat" width="160">
   <h1>Meerkat</h1>
-  <p><strong>Score agents — and tell you whether the score can be trusted.</strong></p>
+  <p><strong>Score agents, turn real runs into reusable evals — and tell you whether the score can be trusted.</strong></p>
   <p>
     <a href="README.zh-CN.md">简体中文</a>
     ·
@@ -20,9 +20,18 @@ Two facts worth sitting with:
 - **The grader is itself a variable.** Performance is a function of the model, the harness, the tools, the memory, the budget — *and the verifier*. Swap the verifier and the score moves, with no change to the agent.
 - **Graders disagree with humans, systematically.** TraceDance ([arXiv:2609.33295](https://arxiv.org/abs/2609.33295)) reports a 3-model judge jury agreeing with human annotators 81.0% of the time at Cohen's kappa **0.40** — and human annotators agree with *each other* at only **0.31**. The jury's bias is directional, not noise: humans scored 39.3% of responses 0, the jury only 11.9%.
 
-So Meerkat's core is not the grader. It is **the grader's own error report**. Every other tool stops at "success rate 85%". Meerkat is built to say:
+And a broader one: **evals are disposable.** Real failures found in production, user feedback, day-to-day trajectories — they pile up in logs and evaporate. When the next agent version ships, what to test gets hand-written from scratch again. The person who knows which bad behavior matters and the mechanism that turns it into a reusable test case are disconnected.
 
-> 85% — but this grader has a 12% false-pass rate and skews lenient, so the real value sits in 78–85%.
+So Meerkat does three things, on one pipeline:
+
+1. **Process evals.** Score the run — and tell you whether the score can be trusted. The core is not the grader; it is **the grader's own error report**. Every other tool stops at "success rate 85%". Meerkat is built to say:
+   > 85% — but this grader has a 12% false-pass rate and skews lenient, so the real value sits in 78–85%.
+2. **Turn real runs into reusable evals.** Trajectories, failure cases, user feedback → contract + gold set + error report. Eval assets accumulate across versions instead of being rewritten each time.
+3. **One sentence → a targeted benchmark.** Say "I want to test this kind of bad behavior", and Meerkat mines positive/negative samples from your own production logs, drafts a contract, and ships a benchmark with its own error report attached.
+
+One rule holds across all three: **LLMs only appear on the "build the eval" side, always as drafts with human sign-off; scoring stays a pure function.** A generated benchmark ships with its own error report — you know whether the benchmark itself can be trusted.
+
+(1 is implemented; 2 and 3 are planned directions — the pipeline groundwork, mine's rule scan and audit's bidirectional calibration, is in.)
 
 ## Three non-negotiables
 
@@ -385,6 +394,7 @@ examples/
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
 ├── audit-demo/              audit the scorer: gold set (2 positive + 2 negative cases)
 │   └── broken/              a deliberately bad guard — audit reports the false kill
+├── pi-demo/                 real pi session end-to-end (mock provider or real GLM)
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
 
