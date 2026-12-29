@@ -84,6 +84,39 @@ export {
 } from './mine.js'
 
 export {
+  outcomeOf,
+  countPaired,
+  mcnemarExact,
+  normalQuantile,
+  pairedDifferenceInterval,
+  minimumDetectableDifference,
+  pairedBootstrapInterval,
+  reliabilityOfRuns,
+  clusterFailures,
+  wilsonIntervalFromRate,
+  type RunOutcome,
+  type PairedCase,
+  type PairCounts,
+  type McNemarResult,
+  type ConfidenceInterval,
+  type ReliabilityResult,
+  type FailureCluster,
+  type FailureClustering,
+} from './metrics.js'
+
+export {
+  compareRuns,
+  type RunRecord,
+  type AuditErrorBound,
+  type CompareOptions,
+  type SubjectScore,
+  type OrderVerdict,
+  type AuditSensitivity,
+  type CaseComparison,
+  type CompareReport,
+} from './compare.js'
+
+export {
   buildContractPrompt,
   parseLlmDraft,
   synthesizeSamples,

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseContract } from '@meerkat/contracts'
 import {
   auditVerdicts,
+  compareRuns,
   buildContractPrompt,
   buildTimeline,
   mineCandidates,
@@ -15,6 +16,9 @@ import {
   synthesizeSamples,
   verify,
   type AuditReport,
+  type AuditErrorBound,
+  type CompareReport,
+  type RunRecord,
   type CheckResult,
   type Contract,
   type Event,
@@ -200,7 +204,11 @@ function usage(): string {
     '  meerkat verify <events.jsonl> --contract <contract.yml>    按契约判定单次执行',
     '  meerkat audit --contract <contract.yml> --cases <gold.jsonl>',
     '                                                             考判分器：规则级双向对照（期望通过 / 期望失败逐个对照），',
-    '                  定位误杀 / 漏判到具体 check，报偏差方向；整体误差率仅作补充且不可外推',
+    '                  定位误杀 / 漏判到具体 check，报偏差方向；整体误差率仅作补充且不可外推；--json 输出可给 compare 用',
+    '  meerkat compare --a <runs-a.jsonl> --b <runs-b.jsonl> --contract <contract.yml>',
+    '                  [--audit <audit.json>] [--alpha 0.05] [--power 0.8] [--json]',
+    '                                                             两组配对对比：McNemar 显著性 / 最小可检出差异 /',
+    '                  保序性 · 区分度 · 反转 / 失败聚类 / pass^k / 判分器误差敏感性',
     '  meerkat signals --contract <contract.yml> <events.jsonl...> 轨迹信号粗筛：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标',
     '  meerkat mine <events.jsonl...> [--contract <contract.yml>] [--gold <gold.jsonl>]',
     '                                                             从真实轨迹挖候选 gold 样本（纯规则）：错误后重试 / 被拒调用 /',
@@ -223,6 +231,7 @@ function usage(): string {
     'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
     'audit 退出码：0 = 无误杀无漏判；1 = 发现误杀或漏判；2 = 用法 / 输入错误',
     'mine 退出码：0 = 完成（有没有候选都算完成）；1 = 读取失败；2 = 用法错误',
+    'compare 退出码：0 = 完成且无回归 / 结论失效；1 = 显著回归或排名反转 / 分差失真；2 = 用法 / 输入错误',
   ].join('\n')
 }
 
@@ -530,6 +539,7 @@ function runAudit(rest: string[]): number {
   let contractFile: string | undefined
   let casesFile: string | undefined
   let includeDraft = false
+  let json = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
     if (arg === '--contract' || arg === '-c') {
@@ -540,6 +550,8 @@ function runAudit(rest: string[]): number {
       i++
     } else if (arg === '--include-draft') {
       includeDraft = true
+    } else if (arg === '--json') {
+      json = true
     }
   }
   if (contractFile === undefined || casesFile === undefined) {
@@ -576,7 +588,11 @@ function runAudit(rest: string[]): number {
 
   const report = auditVerdicts(cases, verdicts, contract, { includeDraft })
   const findings = runTrajectorySignals(signalInputs)
-  console.log(formatAudit(report, findings))
+  if (json) {
+    console.log(JSON.stringify({ report, findings }, null, 2))
+  } else {
+    console.log(formatAudit(report, findings))
+  }
 
   const hasBug = report.cases.some((c) => c.outcome === 'false-kill' || c.outcome === 'miss')
   return hasBug ? 1 : 0
@@ -952,6 +968,218 @@ function serializeContractDraft(contract: Contract): string {
   return JSON.stringify(contract, null, 2)
 }
 
+const COMPARE_USAGE = 'compare 需要 --a <runs-a.jsonl> --b <runs-b.jsonl> 和 --contract <contract.yml>\n' +
+  '清单每行：{"id":"case-1","path":"events.jsonl","subject":"model-X"}（path 相对清单所在目录）'
+
+function loadRunManifest(file: string): { records: RunRecord[]; issues: string[] } | null {
+  const text = readFileOrFail(file)
+  if (text === null) return null
+  const dir = dirname(resolve(file))
+  const records: RunRecord[] = []
+  const issues: string[] = []
+  text.split('\n').forEach((line, index) => {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) return
+    let value: unknown
+    try {
+      value = JSON.parse(trimmed)
+    } catch {
+      issues.push(`第 ${index + 1} 行不是合法 JSON`)
+      return
+    }
+    if (value === null || typeof value !== 'object') {
+      issues.push(`第 ${index + 1} 行不是对象`)
+      return
+    }
+    const obj = value as Record<string, unknown>
+    if (typeof obj.id !== 'string' || obj.id === '' || typeof obj.path !== 'string' || obj.path === '') {
+      issues.push(`第 ${index + 1} 行缺少 id 或 path`)
+      return
+    }
+    if (obj.subject !== undefined && typeof obj.subject !== 'string') {
+      issues.push(`第 ${index + 1} 行 subject 不是字符串`)
+      return
+    }
+    const eventText = readFileOrFail(resolve(dir, obj.path))
+    if (eventText === null) {
+      issues.push(`第 ${index + 1} 行读不到录像 ${obj.path}`)
+      return
+    }
+    records.push({
+      caseId: obj.id,
+      events: parseEvents(eventText),
+      ...(obj.subject !== undefined ? { subject: obj.subject } : {}),
+    })
+  })
+  if (issues.length > 0) {
+    for (const issue of issues) console.error(`清单 ${file}：${issue}`)
+    return null
+  }
+  return { records, issues }
+}
+
+function loadAuditBound(file: string): AuditErrorBound | null {
+  const text = readFileOrFail(file)
+  if (text === null) return null
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    console.error(`audit 报告 ${file} 不是合法 JSON`)
+    return null
+  }
+  if (value === null || typeof value !== 'object') {
+    console.error(`audit 报告 ${file} 不是对象`)
+    return null
+  }
+  const obj = value as Record<string, unknown>
+  const report = (obj.report !== undefined && typeof obj.report === 'object' && obj.report !== null
+    ? obj.report
+    : obj) as Record<string, unknown>
+  const upperOf = (key: string): number | null => {
+    const rate = report[key]
+    if (rate === null || typeof rate !== 'object') return null
+    const wilson = (rate as { wilson?: unknown }).wilson
+    return Array.isArray(wilson) && typeof wilson[1] === 'number' ? wilson[1] : null
+  }
+  return { falsePassUpper: upperOf('falsePass'), falseKillUpper: upperOf('falseKill') }
+}
+
+function pct(x: number): string {
+  return `${(x * 100).toFixed(1)}%`
+}
+function pp(x: number): string {
+  return `${(x * 100).toFixed(1)}pp`
+}
+
+function formatCompare(r: CompareReport): string {
+  const out: string[] = []
+  out.push(`配对对比 A → B · 有效 ${r.n} 个 case${r.inconclusive > 0 ? ` · INCONCLUSIVE ${r.inconclusive} 单列` : ''}`)
+  const ciText = (ci: [number, number] | null) => ci === null ? '' : ` [${pct(ci[0])}, ${pct(ci[1])}]`
+  out.push(`通过率 A ${pct(r.passRateA)}${ciText(r.wilsonA)} → B ${pct(r.passRateB)}${ciText(r.wilsonB)}  (${pp(r.diff)})`)
+  out.push(
+    `配对：都过 ${r.paired.bothPass} · 都败 ${r.paired.bothFail} · 仅 A 过 ${r.paired.aOnly}（B 回归） · 仅 B 过 ${r.paired.bOnly}（B 改进）`,
+  )
+  const m = r.mcnemar
+  const testText = m.reason === 'ok' && m.p !== null
+    ? `McNemar 精确检验 p=${m.p.toFixed(5)} → ${m.significant ? '显著' : '不显著'}`
+    : m.reason === 'small-sample'
+      ? 'McNemar：样本量 < 10，不做检验（不可判定）'
+      : 'McNemar：分母为 0（零方差），不做检验（不可判定）'
+  out.push(testText)
+  const diffCi = r.diffCI === null ? '' : ` · 配对差区间 [${pp(r.diffCI.low)}, ${pp(r.diffCI.high)}]`
+  const mdd = r.minimumDetectableDifference === null ? '—' : pp(r.minimumDetectableDifference)
+  out.push(`最小可检出差异 ${mdd}（${r.sampleSufficient ? '样本量满足' : '样本量不足'}）${diffCi}`)
+
+  const order = r.order
+  if (order.applicable) {
+    const scores = (list: { subject: string; passRate: number }[]) =>
+      list.map((s) => `${s.subject} ${pct(s.passRate)}`).join(' / ')
+    out.push('')
+    out.push(`保序性 / 区分度（按 subject）：${order.orderPreserved ? '名次保持' : '名次反转'}`)
+    out.push(`  A: ${scores(order.aScores)}`)
+    out.push(`  B: ${scores(order.bScores)}`)
+    out.push(`  领先分差 ${pp(order.marginA ?? 0)} → ${pp(order.marginB ?? 0)}（${pp(order.marginShift ?? 0)}）· ${order.classification}`)
+  } else {
+    out.push('')
+    out.push(`保序性 / 区分度：不适用（${order.reason}）`)
+  }
+
+  if (r.auditSensitivity.provided) {
+    out.push('')
+    out.push(
+      `判分器误差敏感性：gold 上界 ${r.auditSensitivity.errorUpper === null ? '不可得' : pct(r.auditSensitivity.errorUpper)}` +
+      ` ${r.auditSensitivity.exceedsObservedDiff ? '大于' : '不超过'}观测差异 → ${r.auditSensitivity.classification}`,
+    )
+    out.push(`  注：${r.auditSensitivity.caveat}`)
+  }
+
+  out.push('')
+  out.push('失败聚类：')
+  const clusterText = (byCheck: { checks: string[]; count: number; caseIds: string[] }[]) =>
+    byCheck.length === 0 ? '无' : byCheck.slice(0, 5).map((c) => `${c.checks.join('+')} ×${c.count}`).join('，')
+  out.push(`  A: ${clusterText(r.failureClusters.a.byCheck)}`)
+  out.push(`  B: ${clusterText(r.failureClusters.b.byCheck)}`)
+  if (r.metricCI !== null) {
+    out.push(`token 用量配对差 bootstrap 区间：[${r.metricCI.low.toFixed(0)}, ${r.metricCI.high.toFixed(0)}]`)
+  }
+  if (r.reliability !== null) {
+    const rel = (label: string, v: { k: number; passAtK: number; variance: number } | null) =>
+      v === null ? `${label}: —` : `${label}: pass^${v.k}=${pct(v.passAtK)}（方差 ${v.variance.toFixed(3)}）`
+    out.push(`可靠性 ${rel('A', r.reliability.a)} · ${rel('B', r.reliability.b)}`)
+  }
+  if (r.notes.length > 0) {
+    out.push('')
+    out.push('注：')
+    for (const n of r.notes) out.push(`  - ${n}`)
+  }
+  const RISK_LABEL = {
+    clear: '无结论风险',
+    annotated: '保留并标注',
+    risk: '标记风险',
+    invalidated: '结论失效',
+  }
+  out.push('')
+  out.push(`结论：${r.decision} · ${RISK_LABEL[r.conclusionRisk]}`)
+  return out.join('\n')
+}
+
+function runCompare(rest: string[]): number {
+  let aFile: string | undefined
+  let bFile: string | undefined
+  let contractFile: string | undefined
+  let auditFile: string | undefined
+  let alpha = 0.05
+  let power = 0.8
+  let json = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--a' || arg === '--b' || arg === '--contract' || arg === '-c' || arg === '--audit' || arg === '--alpha' || arg === '--power') {
+      const next = rest[i + 1]
+      if (next === undefined || next.startsWith('-')) {
+        console.error(`${arg} 缺少参数\n${COMPARE_USAGE}`)
+        return 2
+      }
+      if (arg === '--a') aFile = next
+      else if (arg === '--b') bFile = next
+      else if (arg === '--contract' || arg === '-c') contractFile = next
+      else if (arg === '--audit') auditFile = next
+      else if (arg === '--alpha') alpha = Number(next)
+      else if (arg === '--power') power = Number(next)
+      i++
+    } else if (arg === '--json') {
+      json = true
+    }
+  }
+  if (aFile === undefined || bFile === undefined || contractFile === undefined) {
+    console.error(`${COMPARE_USAGE}\n`)
+    console.error(usage())
+    return 2
+  }
+  if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1 || !Number.isFinite(power) || power <= 0 || power >= 1) {
+    console.error('--alpha 与 --power 必须是 (0,1) 之间的数')
+    return 2
+  }
+
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
+  const a = loadRunManifest(aFile)
+  if (a === null) return 2
+  const b = loadRunManifest(bFile)
+  if (b === null) return 2
+  const audit = auditFile === undefined ? undefined : loadAuditBound(auditFile)
+  if (auditFile !== undefined && audit === null) return 2
+
+  const r = compareRuns(a.records, b.records, { contract: loaded.contract, alpha, power, audit: audit ?? undefined })
+  if (json) {
+    console.log(JSON.stringify(r, null, 2))
+  } else {
+    console.log(formatCompare(r))
+  }
+  const bad = r.decision === 'significant-regression' || r.conclusionRisk === 'invalidated' || r.conclusionRisk === 'risk'
+  return bad ? 1 : 0
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
 
@@ -967,6 +1195,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gold') return runGold(rest)
   if (command === 'import') return runImport(rest)
   if (command === 'synthesize') return await runSynthesize(rest)
+  if (command === 'compare') return runCompare(rest)
   if (command === 'init') {
     const r = runInit(rest)
     console.log(r.message)

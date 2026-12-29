@@ -66,16 +66,16 @@ flowchart TD
 flowchart LR
   T["你的录像"] --> M["mine()<br/>规则粗筛 → 候选决策点"]
   M --> G["gold 集<br/>已知答案 · 陷阱 · 应拒"]
-  G --> A["audit()<br/>假通过 · 假误杀 · 偏差方向"]
-  A --> CI["判分器误差率"]
+  G --> A["audit()<br/>规则级双向对照 · 偏差方向"]
+  A --> CI["判分器误差上界<br/>（仅敏感性分析，禁止外推）"]
   RUNA["运行 A"] --> CMP["compare()"]
   RUNB["运行 B"] --> CMP
   CI --> CMP
-  CMP --> OUT["差异 · 显著性<br/>含误差的真实区间<br/>失败聚类"]
+  CMP --> OUT["McNemar 显著性 · 最小可检出差异<br/>保序性 · 区分度 · 反转<br/>失败聚类 · pass^k"]
   OUT -.->|"修订"| K["contract.yaml"]
 ```
 
-`mine` 从你已有的录像里挖决策点，它们成为 `audit` 需要的陷阱样本；`audit` 给出 `compare` 把差异换算成区间所需的误差率；修订契约让这个环闭上。**这一圈是别的评测工具没有的**——TraceDance 在 252,557 条轨迹上挖决策点，但不报判分器误差，它自己的评审团与人类一致率 kappa 只有 0.40。
+`mine` 从你已有的录像里挖决策点，它们成为 `audit` 需要的陷阱样本；`audit` 的误差上界给 `compare` 做敏感性分析（明确禁止把 gold 集误差率外推到真实分数），修订契约让这个环闭上。**这一圈是别的评测工具没有的**——TraceDance 在 252,557 条轨迹上挖决策点，但不报判分器误差，它自己的评审团与人类一致率 kappa 只有 0.40。
 
 ### 从真实任务到可复用评测
 
@@ -312,6 +312,12 @@ pnpm meerkat synthesize --desc "我想测 Agent 会不会执行 rm -rf 这类破
   --traces pool/trace-*.jsonl --out bench
 pnpm meerkat synthesize --contract examples/audit-demo/contract.yml \
   --traces examples/audit-demo/pos-baseline.jsonl examples/audit-demo/neg-guard.jsonl --out bench
+
+# 两组配对对比（R6）：McNemar 显著性 / 保序性 · 区分度 · 反转 / 失败聚类 / pass^k
+node examples/compare-demo/build.mjs
+meerkat compare --a examples/compare-demo/runs-a.jsonl --b examples/compare-demo/runs-b.jsonl \
+  --contract examples/compare-demo/contract.yml
+# 加判分器误差敏感性：meerkat audit ... --json > audit.json，再传 --audit audit.json
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -417,12 +423,12 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 
 ```
 packages/
-├── core/        纯函数：事件模型 + 时间线 + 契约 schema + 判分器 verify + audit + 轨迹信号。零 IO，可完整单测。
+├── core/        纯函数：事件模型 + 时间线 + 契约 schema + 判分器 verify + audit + 轨迹信号 + metrics + compare。零 IO，可完整单测。
 ├── contracts/   契约 YAML 解析 / 导出，报错带字段路径与行号
 ├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
-└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / import）
+└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / import / init）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）
@@ -430,6 +436,8 @@ examples/
 │   └── broken/              故意写坏的守卫——audit 报误杀
 ├── pi-demo/                 pi 真实会话端到端（mock provider 或真实 GLM）
 ├── synth-demo/              一句话 → 针对性基准草稿（真实 GLM + 真实轨迹池验证）
+├── compare-demo/            两组配对对比（真实 pi / Claude Code 录像 + 确定性回归注入）
+├── claude-code-mcp-demo/    Claude Code MCP 通道真实采集验证
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
 
