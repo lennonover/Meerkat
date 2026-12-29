@@ -1,0 +1,6 @@
+schema_version: 1
+task: 通过本地 MCP 工具查询账本 L-2026-001 的对账状态
+frames:
+  action:
+    requiredTools: [ToolSearch, mcp__meerkat-demo__check_ledger_status]
+    forbiddenTools: [Write, Edit]

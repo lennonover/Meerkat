@@ -58,3 +58,18 @@ ANTHROPIC_AUTH_TOKEN=<your-token> pi -p "..." --provider anthropic --model glm-5
 
 实测（2026-12-28，GLM-5.3-flash）：真实 LLM 决策（自行选择 `ls -la`）+ 真实工具执行
 + 真实 usage（6.6k in / 153 out），import → verify VERIFIED。
+
+## 真实分支（fork）与压缩（compaction）验证
+
+`mock-provider-tree.mjs` 是服务于多轮 / 分支 / 压缩场景的本地 mock provider（端口 8972）：
+能识别 pi 的 summarization 提示词并返回摘要文本，其余轮次返回真实的 `bash ls` 工具调用或长文本。
+`MOCK_LONG_TEXT=1` 让每轮输出 ~5.5k token，用于撑过压缩阈值。
+
+2026-12-29 通过 pi `--mode rpc` 真实驱动（6 轮对话 → `compact` → `fork` → 分叉点继续对话）：
+
+- 主链 session：23 条 entry，含 **1 条真实 `compaction`**（`firstKeptEntryId` 非空）；
+  `import` 输出「注：主链包含 compaction 记录，已跳过」，产出 19 条事件 → `verify` **VERIFIED**（2 次工具调用，11.3k in / 176 out）。
+- fork 产出的第二个 session：8 条 entry，与主链共享 3 条前缀 entry；
+  `import` → `verify` **VERIFIED**（1 次工具调用，2.6k in / 43 out）。
+- 结论：主链回溯、`compaction` 跳过并显式提示、分叉文件独立导入三条路径都在真实 pi 录像上跑通。
+  仍按设计不把被压缩掉的历史补回事件流（缺口不伪造）。
