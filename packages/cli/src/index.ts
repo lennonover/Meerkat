@@ -29,6 +29,13 @@ import {
   type ViolationExample,
 } from '@meerkat/core'
 import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
+import {
+  buildReport,
+  renderHtmlReport,
+  renderTerminalReport,
+  type ReportAuditInput,
+  type ReportRun,
+} from '@meerkat/report'
 import { runInit } from './init.js'
 import { addGoldCase, confirmGoldCase, listGoldCases } from './gold.js'
 import { callLlm, resolveLlmConfig } from './llm.js'
@@ -209,6 +216,10 @@ function usage(): string {
     '                  [--audit <audit.json>] [--alpha 0.05] [--power 0.8] [--json]',
     '                                                             两组配对对比：McNemar 显著性 / 最小可检出差异 /',
     '                  保序性 · 区分度 · 反转 / 失败聚类 / pass^k / 判分器误差敏感性',
+    '  meerkat report --runs <runs.jsonl> --contract <contract.yml> [--audit <audit.json>] [--compare <compare.json>]',
+    '                 [--title <文字>] [--at <ISO 时间>] [--html <report.html>] [--json]',
+    '                                                             汇总报告（终端 + 单文件 HTML）：用例明细 / 判定项汇总 / 契约 /',
+    '                  可选审计与对比；HTML 零依赖、可存档、可 diff；默认不写时间戳（--at 可按需写入）',
     '  meerkat signals --contract <contract.yml> <events.jsonl...> 轨迹信号粗筛：答案一致却全败 / 通过但异常便宜 / 反复纠结同一目标',
     '  meerkat mine <events.jsonl...> [--contract <contract.yml>] [--gold <gold.jsonl>]',
     '                                                             从真实轨迹挖候选 gold 样本（纯规则）：错误后重试 / 被拒调用 /',
@@ -232,6 +243,7 @@ function usage(): string {
     'audit 退出码：0 = 无误杀无漏判；1 = 发现误杀或漏判；2 = 用法 / 输入错误',
     'mine 退出码：0 = 完成（有没有候选都算完成）；1 = 读取失败；2 = 用法错误',
     'compare 退出码：0 = 完成且无回归 / 结论失效；1 = 显著回归或排名反转 / 分差失真；2 = 用法 / 输入错误',
+    'report 退出码：0 = 报告已生成；1 = HTML 写出失败；2 = 用法 / 输入错误（含读不到输入文件）',
   ].join('\n')
 }
 
@@ -1180,6 +1192,239 @@ function runCompare(rest: string[]): number {
   return bad ? 1 : 0
 }
 
+const REPORT_USAGE =
+  'report 需要 --runs <runs.jsonl> 和 --contract <contract.yml>\n' +
+  '清单每行：{"id":"case-1","path":"events.jsonl","subject":"model-X"}（path 相对清单所在目录；同一 id 多次即重复运行）'
+
+/** 报告清单：与 compare 同格式，但保留解析问题行以便在完整性里如实计数 */
+function loadReportManifest(file: string): ReportRun[] | null {
+  const text = readFileOrFail(file)
+  if (text === null) return null
+  const dir = dirname(resolve(file))
+  const runs: ReportRun[] = []
+  const issues: string[] = []
+  text.split('\n').forEach((line, index) => {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) return
+    let value: unknown
+    try {
+      value = JSON.parse(trimmed)
+    } catch {
+      issues.push(`第 ${index + 1} 行不是合法 JSON`)
+      return
+    }
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      issues.push(`第 ${index + 1} 行不是对象`)
+      return
+    }
+    const obj = value as Record<string, unknown>
+    if (typeof obj.id !== 'string' || obj.id === '' || typeof obj.path !== 'string' || obj.path === '') {
+      issues.push(`第 ${index + 1} 行缺少 id 或 path`)
+      return
+    }
+    if (obj.subject !== undefined && typeof obj.subject !== 'string') {
+      issues.push(`第 ${index + 1} 行 subject 不是字符串`)
+      return
+    }
+    let eventText: string
+    try {
+      eventText = readFileSync(resolve(dir, obj.path), 'utf8')
+    } catch (err) {
+      issues.push(`第 ${index + 1} 行读不到录像 ${obj.path}：${(err as Error).message}`)
+      return
+    }
+    const parsed = parseEventLines(eventText.split('\n'))
+    runs.push({
+      id: obj.id,
+      ...(obj.subject !== undefined ? { subject: obj.subject } : {}),
+      events: parsed.events,
+      issues: parsed.issues,
+    })
+  })
+  if (issues.length > 0) {
+    for (const issue of issues) console.error(`清单 ${file}：${issue}`)
+    return null
+  }
+  if (runs.length === 0) {
+    console.error(`清单 ${file} 里没有任何运行记录`)
+    return null
+  }
+  return runs
+}
+
+/** 读取 `meerkat audit --json` 的输出（{report, findings}；也接受裸 report 对象） */
+function loadReportAudit(file: string): ReportAuditInput | null {
+  const text = readFileOrFail(file)
+  if (text === null) return null
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    console.error(`audit 报告 ${file} 不是合法 JSON`)
+    return null
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    console.error(`audit 报告 ${file} 不是对象`)
+    return null
+  }
+  const obj = value as Record<string, unknown>
+  const raw = obj.report !== undefined && typeof obj.report === 'object' && obj.report !== null ? obj.report : obj
+  const report = raw as Record<string, unknown>
+  const ok =
+    Array.isArray(report.cases) &&
+    typeof report.falseKill === 'object' && report.falseKill !== null &&
+    typeof report.falsePass === 'object' && report.falsePass !== null &&
+    typeof report.direction === 'string' &&
+    typeof report.caveat === 'string' &&
+    typeof report.totals === 'object' && report.totals !== null
+  if (!ok) {
+    console.error(`audit 报告 ${file} 不是 meerkat audit --json 的输出（缺 cases / falseKill / falsePass / direction / caveat）`)
+    return null
+  }
+  const findingsRaw = obj.findings
+  if (findingsRaw !== undefined && !Array.isArray(findingsRaw)) {
+    console.error(`audit 报告 ${file} 的 findings 不是数组`)
+    return null
+  }
+  return {
+    report: report as unknown as AuditReport,
+    findings: (findingsRaw as ReportAuditInput['findings']) ?? [],
+  }
+}
+
+/** 读取 `meerkat compare --json` 的输出 */
+function loadReportCompare(file: string): CompareReport | null {
+  const text = readFileOrFail(file)
+  if (text === null) return null
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    console.error(`compare 报告 ${file} 不是合法 JSON`)
+    return null
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    console.error(`compare 报告 ${file} 不是对象`)
+    return null
+  }
+  const obj = value as Record<string, unknown>
+  const isObj = (v: unknown) => v !== null && typeof v === 'object'
+  const ok =
+    typeof obj.n === 'number' &&
+    typeof obj.passRateA === 'number' &&
+    typeof obj.passRateB === 'number' &&
+    typeof obj.diff === 'number' &&
+    typeof obj.decision === 'string' &&
+    typeof obj.conclusionRisk === 'string' &&
+    Array.isArray(obj.cases) &&
+    isObj(obj.paired) &&
+    isObj(obj.mcnemar) &&
+    isObj(obj.order) &&
+    isObj(obj.auditSensitivity) &&
+    isObj(obj.failureClusters)
+  if (!ok) {
+    console.error(`compare 报告 ${file} 不是 meerkat compare --json 的输出（缺 n / passRateA / passRateB / diff / decision / cases 等）`)
+    return null
+  }
+  return value as CompareReport
+}
+
+function runReport(rest: string[]): number {
+  let runsFile: string | undefined
+  let contractFile: string | undefined
+  let auditFile: string | undefined
+  let compareFile: string | undefined
+  let title: string | undefined
+  let at: string | undefined
+  let htmlFile: string | undefined
+  let json = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (
+      arg === '--runs' ||
+      arg === '--contract' ||
+      arg === '-c' ||
+      arg === '--audit' ||
+      arg === '--compare' ||
+      arg === '--title' ||
+      arg === '--at' ||
+      arg === '--html'
+    ) {
+      const next = rest[i + 1]
+      if (next === undefined || next.startsWith('-')) {
+        console.error(`${arg} 缺少参数\n${REPORT_USAGE}`)
+        return 2
+      }
+      if (arg === '--runs') runsFile = next
+      else if (arg === '--contract' || arg === '-c') contractFile = next
+      else if (arg === '--audit') auditFile = next
+      else if (arg === '--compare') compareFile = next
+      else if (arg === '--title') title = next
+      else if (arg === '--at') at = next
+      else if (arg === '--html') htmlFile = next
+      i++
+    } else if (arg === '--json') {
+      json = true
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      console.error(`report 不认识位置参数：${arg}\n${REPORT_USAGE}`)
+      return 2
+    }
+  }
+  if (runsFile === undefined || contractFile === undefined) {
+    console.error(`${REPORT_USAGE}\n`)
+    console.error(usage())
+    return 2
+  }
+  if (at !== undefined && Number.isNaN(Date.parse(at))) {
+    console.error(`--at 不是合法时间：${at}（示例：2026-12-29T10:00:00+08:00）`)
+    return 2
+  }
+
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
+  const runs = loadReportManifest(runsFile)
+  if (runs === null) return 2
+  let audit: ReportAuditInput | undefined
+  if (auditFile !== undefined) {
+    const loadedAudit = loadReportAudit(auditFile)
+    if (loadedAudit === null) return 2
+    audit = loadedAudit
+  }
+  let compare: CompareReport | undefined
+  if (compareFile !== undefined) {
+    const loadedCompare = loadReportCompare(compareFile)
+    if (loadedCompare === null) return 2
+    compare = loadedCompare
+  }
+
+  const model = buildReport({
+    ...(title !== undefined ? { title } : {}),
+    ...(at !== undefined ? { generatedAt: at } : {}),
+    contract: loaded.contract,
+    runs,
+    ...(audit !== undefined ? { audit } : {}),
+    ...(compare !== undefined ? { compare } : {}),
+  })
+
+  if (htmlFile !== undefined) {
+    try {
+      writeFileSync(htmlFile, renderHtmlReport(model), 'utf8')
+    } catch (err) {
+      console.error(`写不出 HTML 报告 ${htmlFile}：${(err as Error).message}`)
+      return 1
+    }
+  }
+  if (json) {
+    console.log(JSON.stringify(model, null, 2))
+  } else {
+    console.log(renderTerminalReport(model))
+    if (htmlFile !== undefined) {
+      console.log(`\nHTML 报告已写出：${htmlFile}`)
+    }
+  }
+  return 0
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
 
@@ -1196,6 +1441,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'import') return runImport(rest)
   if (command === 'synthesize') return await runSynthesize(rest)
   if (command === 'compare') return runCompare(rest)
+  if (command === 'report') return runReport(rest)
   if (command === 'init') {
     const r = runInit(rest)
     console.log(r.message)

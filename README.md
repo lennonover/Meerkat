@@ -75,7 +75,7 @@ flowchart LR
   OUT -.->|"revise"| K["contract.yaml"]
 ```
 
-`mine` finds decision points in traces you already have; they become the trap samples `audit` needs; `audit`'s error upper bound feeds `compare`'s sensitivity analysis (gold-set error rates are never extrapolated to real scores); revising the contract closes the loop. **No other eval tool has this circle.** TraceDance mines decision points from 252,557 trajectories but reports no grader error rate — its own judge jury agrees with humans at kappa 0.40.
+`mine` finds decision points in traces you already have; they become the trap samples `audit` needs; `audit`'s error upper bound feeds `compare`'s sensitivity analysis (gold-set error rates are never extrapolated to real scores); revising the contract closes the loop; `report` bundles a run set, the audit and the comparison into a terminal summary plus a single-file HTML archive. **No other eval tool has this circle.** TraceDance mines decision points from 252,557 trajectories but reports no grader error rate — its own judge jury agrees with humans at kappa 0.40.
 
 ### From real runs to reusable evals
 
@@ -325,6 +325,13 @@ node examples/compare-demo/build.mjs
 meerkat compare --a examples/compare-demo/runs-a.jsonl --b examples/compare-demo/runs-b.jsonl \
   --contract examples/compare-demo/contract.yml
 # grader sensitivity: meerkat audit ... --json > audit.json, then pass --audit audit.json
+
+# bundled report (R3): terminal summary + single-file HTML (no scripts, no external links, inline CSS; archive- and diff-ready)
+node examples/report-demo/build.mjs        # writes examples/report-demo/report.html (byte-identical across runs)
+meerkat report --runs examples/report-demo/runs.jsonl \
+  --contract examples/compare-demo/contract.yml \
+  --audit /tmp/audit.json --compare /tmp/compare.json \
+  --title "read-only triage · release report" --at 2026-12-29T17:30:00+08:00 --html /tmp/report.html
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
@@ -437,7 +444,8 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
-└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / compare / import / init)
+├── report/      pure rendering: buildReport model + terminal + single-file HTML (zero external deps)
+└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / init)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
@@ -446,6 +454,7 @@ examples/
 ├── pi-demo/                 real pi session end-to-end (mock provider or real GLM)
 ├── synth-demo/              one sentence -> targeted benchmark draft (verified with real GLM + real traces)
 ├── compare-demo/            paired run comparison (real pi / Claude Code traces + deterministic regression)
+├── report-demo/             terminal + single-file HTML report (real traces + audit + compare; deterministic, diffable)
 ├── claude-code-mcp-demo/    real Claude Code MCP capture verification
 └── fixtures/defects.jsonl   deliberately broken stream
 ```

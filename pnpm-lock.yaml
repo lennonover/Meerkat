@@ -32,6 +32,9 @@ importers:
       '@meerkat/formats':
         specifier: workspace:*
         version: link:../formats
+      '@meerkat/report':
+        specifier: workspace:*
+        version: link:../report
 
   packages/contracts:
     dependencies:
@@ -49,6 +52,12 @@ importers:
         version: 3.25.76
 
   packages/formats:
+    dependencies:
+      '@meerkat/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/report:
     dependencies:
       '@meerkat/core':
         specifier: workspace:*

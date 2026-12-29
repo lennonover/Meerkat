@@ -14,6 +14,7 @@
   "dependencies": {
     "@meerkat/contracts": "workspace:*",
     "@meerkat/core": "workspace:*",
-    "@meerkat/formats": "workspace:*"
+    "@meerkat/formats": "workspace:*",
+    "@meerkat/report": "workspace:*"
   }
 }

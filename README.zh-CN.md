@@ -75,7 +75,7 @@ flowchart LR
   OUT -.->|"修订"| K["contract.yaml"]
 ```
 
-`mine` 从你已有的录像里挖决策点，它们成为 `audit` 需要的陷阱样本；`audit` 的误差上界给 `compare` 做敏感性分析（明确禁止把 gold 集误差率外推到真实分数），修订契约让这个环闭上。**这一圈是别的评测工具没有的**——TraceDance 在 252,557 条轨迹上挖决策点，但不报判分器误差，它自己的评审团与人类一致率 kappa 只有 0.40。
+`mine` 从你已有的录像里挖决策点，它们成为 `audit` 需要的陷阱样本；`audit` 的误差上界给 `compare` 做敏感性分析（明确禁止把 gold 集误差率外推到真实分数），修订契约让这个环闭上；`report` 把一组运行 + 审计 + 对比汇总成终端摘要和单文件 HTML（零依赖、可存档、可 diff）。**这一圈是别的评测工具没有的**——TraceDance 在 252,557 条轨迹上挖决策点，但不报判分器误差，它自己的评审团与人类一致率 kappa 只有 0.40。
 
 ### 从真实任务到可复用评测
 
@@ -318,6 +318,13 @@ node examples/compare-demo/build.mjs
 meerkat compare --a examples/compare-demo/runs-a.jsonl --b examples/compare-demo/runs-b.jsonl \
   --contract examples/compare-demo/contract.yml
 # 加判分器误差敏感性：meerkat audit ... --json > audit.json，再传 --audit audit.json
+
+# 汇总报告（R3）：终端摘要 + 单文件 HTML（零脚本、零外链、CSS 内联，可归档可 diff）
+node examples/report-demo/build.mjs        # 生成 examples/report-demo/report.html（两次生成逐字节一致）
+meerkat report --runs examples/report-demo/runs.jsonl \
+  --contract examples/compare-demo/contract.yml \
+  --audit /tmp/audit.json --compare /tmp/compare.json \
+  --title "只读排查 · 发布对比报告" --at 2026-12-29T17:30:00+08:00 --html /tmp/report.html
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -428,7 +435,8 @@ packages/
 ├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
-└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / import / init）
+├── report/      纯函数报告渲染：buildReport 模型 + 终端 + 单文件 HTML（零外部依赖）
+└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / init）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）
@@ -437,6 +445,7 @@ examples/
 ├── pi-demo/                 pi 真实会话端到端（mock provider 或真实 GLM）
 ├── synth-demo/              一句话 → 针对性基准草稿（真实 GLM + 真实轨迹池验证）
 ├── compare-demo/            两组配对对比（真实 pi / Claude Code 录像 + 确定性回归注入）
+├── report-demo/             终端 + 单文件 HTML 报告（真实录像 + 审计 + 对比，确定性可 diff）
 ├── claude-code-mcp-demo/    Claude Code MCP 通道真实采集验证
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
