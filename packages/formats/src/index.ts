@@ -1,5 +1,6 @@
 export { importPiSession, applyImportPrivacy } from './pi.js'
 export { importClaudeCode, type ClaudeCodeInput } from './claude-code.js'
+export { importOtelSpans, type OtelImportOptions } from './otel.js'
 export {
   DEFAULT_REDACT_RULES,
   compileRedaction,

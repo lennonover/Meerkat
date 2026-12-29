@@ -152,12 +152,29 @@ const costFrame = z
     message: 'cost 帧至少要声明一个预算上限（maxRequests / maxInputTokens / maxOutputTokens / maxToolCalls）',
   })
 
+/**
+ * 语义类 check（R7）：0–5 分档，模型辅助评估，**不进确定性指标**。
+ * verify 纯函数不调用模型，不会把它算进判定；它在契约里只声明"要评估什么"，
+ * 由单独的 `meerkat semantic` 打分并和人工标注算 Cohen's kappa（单独报告）。
+ */
+const semanticRule = z
+  .object({
+    /** check id（与其它 check id 共用命名空间，不能重复） */
+    id: z.string().min(1),
+    /** 评分标准（喂给评估模型，必须自足） */
+    rubric: z.string().min(1),
+    /** 可选：只评某一 claim_type 的结论（如 root_cause）；不写 = 评整条轨迹 */
+    claimType: z.string().min(1).optional(),
+  })
+  .strict()
+
 const frames = z
   .object({
     action: actionFrame.optional(),
     failure: z.array(failureRule).optional(),
     claim: z.array(claimRule).optional(),
     cost: costFrame.optional(),
+    semantic: z.array(semanticRule).optional(),
   })
   .strict()
   .superRefine((f, ctx) => {
@@ -166,12 +183,13 @@ const frames = z
       (f.failure?.length ?? 0) +
       (f.claim?.length ?? 0) +
       (f.action?.guards?.length ?? 0) +
-      (f.cost !== undefined ? 1 : 0)
+      (f.cost !== undefined ? 1 : 0) +
+      (f.semantic?.length ?? 0)
     if (declared === 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '契约至少要声明一个 check' })
     }
     const seen = new Set<string>()
-    for (const rule of [...(f.failure ?? []), ...(f.claim ?? []), ...(f.action?.guards ?? [])]) {
+    for (const rule of [...(f.failure ?? []), ...(f.claim ?? []), ...(f.action?.guards ?? []), ...(f.semantic ?? [])]) {
       if (seen.has(rule.id)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: `check id 重复：${rule.id}` })
       }
@@ -199,3 +217,4 @@ export type ContractClaimRule = z.infer<typeof claimRule>
 export type ContractValueCondition = z.infer<typeof valueCondition>
 export type ContractGuard = z.infer<typeof guardRule>
 export type ContractCostFrame = z.infer<typeof costFrame>
+export type ContractSemanticRule = z.infer<typeof semanticRule>

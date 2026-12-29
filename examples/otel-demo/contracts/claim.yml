@@ -1,0 +1,10 @@
+schema_version: 1
+task: 修复 README 安装命令并把结论写进 notes.md
+frames:
+  action:
+    requiredTools: [Read, Edit]
+    forbiddenTools: [Bash]
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+      mustBeSupportedBy: [source_code]

@@ -1,0 +1,30 @@
+# meerkat:contract-status confirmed
+# meerkat:freeze-source-execution exec_pi_01a2b140-9063-73a9-a4d4-dd4747487b6f
+# meerkat:freeze-source-digest sha256:bdd2a0c8860b8145f33bc49f801fd8c52ec5ee9b25658b112017c92adad86361
+#
+# ✓ confirmed：由 meerkat freeze 从一次成功执行反推的契约，已人工确认。
+#   防滥用：不得用于产生它的那次执行（execution_id 已记录，verify/compare 会拒绝）；不得覆盖已有契约。
+schema_version: 1
+task: 排查订单 10086 总价算错
+frames:
+  action:
+    requiredTools:
+      - Bash
+      - Edit
+      - Read
+  failure:
+    - id: retry-without-inspection
+      on: tool.error
+      must: 失败后先读取错误信息再调整，禁止原样重试
+  claim:
+    - id: claim-root_cause
+      type: root_cause
+      mustBeSupportedBy:
+        - command_output
+        - error_log
+        - source_code
+  cost:
+    maxRequests: 9
+    maxInputTokens: 28959
+    maxOutputTokens: 1080
+    maxToolCalls: 8

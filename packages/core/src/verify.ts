@@ -570,6 +570,19 @@ function unsupported(frame: CheckFrame, id: string, must?: string): RawCheck {
   }
 }
 
+/** adapter 声明工具调用不可观测：action 类 check 一律 unsupported，绝不当通过 */
+function unobservableTools(id: string, detail: string): RawCheck {
+  return {
+    id,
+    frame: 'action',
+    severity: 'error',
+    status: 'unsupported',
+    detail,
+    events: [],
+    basis: 'presence',
+  }
+}
+
 function gapText(gaps: Gap[]): string {
   return gaps.map((g) => (g.fromSeq === g.toSeq ? `seq ${g.fromSeq}` : `seq ${g.fromSeq}–${g.toSeq}`)).join('、')
 }
@@ -665,19 +678,42 @@ export function verify(timeline: Timeline, contract: Contract): Verdict {
   if (timeline.issues.length > 0) {
     notes.push(`事件流有 ${timeline.issues.length} 行无效，未纳入判定`)
   }
+  const semanticRules = contract.frames.semantic ?? []
+  if (semanticRules.length > 0) {
+    notes.push(
+      `契约含 ${semanticRules.length} 条语义类 check（${semanticRules.map((r) => r.id).join('、')}），verify 不做语义评分、也不计入确定性判定；0–5 分档与 kappa 见 meerkat semantic`,
+    )
+  }
 
   const evidence = collectEvidence(events)
   const raw: RawCheck[] = []
 
+  const created = events.find((e): e is Extract<Event, { type: 'execution.created' }> => e.type === 'execution.created')
+  const toolsUnobservable = created?.manifest?.observable.toolCalls === false
+  const unobservableDetail = `adapter（${created?.manifest?.adapter}）声明工具调用不可观测，action 类判定无法进行`
+
   const action = contract.frames.action
-  if (action?.requiredTools !== undefined && action.requiredTools.length > 0) {
-    raw.push(checkRequiredTools(events, action.requiredTools))
-  }
-  if (action?.forbiddenTools !== undefined && action.forbiddenTools.length > 0) {
-    raw.push(checkForbiddenTools(events, action.forbiddenTools))
-  }
-  for (const guard of action?.guards ?? []) {
-    raw.push(checkGuard(events, guard))
+  if (toolsUnobservable) {
+    // 采集层没有工具事件时，"没看到禁用工具"不等于"没用过禁用工具" —— 全部按 unsupported，不静默通过
+    if (action?.requiredTools !== undefined && action.requiredTools.length > 0) {
+      raw.push(unobservableTools('required-tools', unobservableDetail))
+    }
+    if (action?.forbiddenTools !== undefined && action.forbiddenTools.length > 0) {
+      raw.push(unobservableTools('forbidden-tools', unobservableDetail))
+    }
+    for (const guard of action?.guards ?? []) {
+      raw.push(unobservableTools(guard.id, unobservableDetail))
+    }
+  } else {
+    if (action?.requiredTools !== undefined && action.requiredTools.length > 0) {
+      raw.push(checkRequiredTools(events, action.requiredTools))
+    }
+    if (action?.forbiddenTools !== undefined && action.forbiddenTools.length > 0) {
+      raw.push(checkForbiddenTools(events, action.forbiddenTools))
+    }
+    for (const guard of action?.guards ?? []) {
+      raw.push(checkGuard(events, guard))
+    }
   }
   for (const rule of contract.frames.failure ?? []) {
     if (rule.id === 'retry-without-inspection') raw.push(checkRetryWithoutInspection(events))
@@ -694,6 +730,11 @@ export function verify(timeline: Timeline, contract: Contract): Verdict {
   const checks = raw.map((r) => finalize(r, timeline, conflictKeys))
 
   let status = aggregate(checks)
+  if (checks.length === 0) {
+    // 只有语义类 check（或契约没有可执行的确定性判定项）：verify 不判语义，不能静默给 VERIFIED
+    status = 'INCONCLUSIVE'
+    notes.push('契约没有可执行的确定性 check（只有语义类 check 或无判定项），verify 不给 VERIFIED')
+  }
   if (status === 'VERIFIED' && executionStatus !== 'completed') {
     status = 'INCONCLUSIVE'
     notes.push(`执行未正常结束（${executionStatus}），不能判 VERIFIED`)

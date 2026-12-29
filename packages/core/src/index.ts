@@ -44,6 +44,7 @@ export {
   type ContractValueCondition,
   type ContractGuard,
   type ContractCostFrame,
+  type ContractSemanticRule,
 } from './contract.js'
 
 export {
@@ -115,6 +116,34 @@ export {
   type CaseComparison,
   type CompareReport,
 } from './compare.js'
+
+export {
+  freezeContract,
+  type FreezeOptions,
+  type FreezeResult,
+} from './freeze.js'
+
+export {
+  SEMANTIC_SCALE,
+  isSemanticScore,
+  semanticRecordSchema,
+  parseSemanticRecords,
+  semanticTargets,
+  buildSemanticPrompt,
+  parseSemanticResponse,
+  cohensKappa,
+  auditSemantic,
+  type SemanticScore,
+  type SemanticRecord,
+  type SemanticEvidenceView,
+  type SemanticClaimView,
+  type SemanticTargets,
+  type SemanticResponse,
+  type SemanticPair,
+  type KappaResult,
+  type SemanticCheckAudit,
+  type SemanticAudit,
+} from './semantic.js'
 
 export {
   buildContractPrompt,

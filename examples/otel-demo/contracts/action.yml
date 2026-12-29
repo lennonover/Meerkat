@@ -1,0 +1,9 @@
+schema_version: 1
+task: 修复 README 安装命令并把结论写进 notes.md
+frames:
+  action:
+    requiredTools: [Read, Edit]
+    forbiddenTools: [Bash]
+  cost:
+    maxRequests: 10
+    maxInputTokens: 30000

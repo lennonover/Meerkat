@@ -51,7 +51,7 @@ Meerkat 不跑 Agent，你跑。它只吃录像。
 
 ```mermaid
 flowchart TD
-  A["你跑 Agent<br/>（harness、工具、模型都由你选）"] --> B["录像源<br/>Claude Code hooks · pi session"]
+  A["你跑 Agent<br/>（harness、工具、模型都由你选）"] --> B["录像源<br/>Claude Code hooks · pi session · OTel GenAI"]
   B --> C["formats<br/>raw → Meerkat 事件"]
   C --> D["buildTimeline<br/>去重 · 排序 · 找缺口"]
   D --> E["verify(contract, events)"]
@@ -325,6 +325,22 @@ meerkat report --runs examples/report-demo/runs.jsonl \
   --contract examples/compare-demo/contract.yml \
   --audit /tmp/audit.json --compare /tmp/compare.json \
   --title "只读排查 · 发布对比报告" --at 2026-12-29T17:30:00+08:00 --html /tmp/report.html
+
+# OTel GenAI trace 导入（R7）：OTLP JSON / span JSONL；真实 SDK 生成的示例在 examples/otel-demo
+meerkat import examples/otel-demo/otel-traces.json --format otel --trace db54476f19471fbc065195887b7422c8 -o /tmp/otel.jsonl
+meerkat verify examples/otel-demo/events/complete.jsonl --contract examples/otel-demo/contracts/action.yml
+
+# 从一次成功执行反推契约草稿（R7）：产物必须 draft、人工 confirm 才生效、
+# 不得用于来源执行、不得覆盖已有契约；示例见 examples/freeze-demo
+meerkat freeze examples/compare-demo/traces/pi-claim.jsonl --task "排查订单 10086 总价算错" --out /tmp/contract-draft.yml
+meerkat freeze confirm /tmp/contract-draft.yml --out /tmp/contract.yml
+
+# 语义类 check 0–5 分档 + 与人工标注算 kappa（R7，单独报告，不进 verify）：
+# 在线打分需要 LLM 配置（MEERKAT_LLM_* / ANTHROPIC_*），--predictions 可离线复算
+meerkat semantic --contract examples/semantic-demo/contract.yml \
+  --runs examples/semantic-demo/runs.jsonl \
+  --predictions examples/semantic-demo/predictions.jsonl \
+  --labels examples/semantic-demo/labels.jsonl
 ```
 
 pi 上要判 `claim` 维度，跑 Agent 时加载 `packages/formats/extensions/pi-report-claim.ts`（`pi -e <路径>`），Agent 结束前会调用 `report_claim` 提交结论与证据定位（`file` / `command` / `output`）；导入器回查轨迹，解析不到就判编造来源。Claude Code 的 claim 通道（MCP）还没接，它的 `claim` 维度会是 `INCONCLUSIVE`。工具名统一用规范名（`Bash` / `Read` / `Edit` / `Write`），pi 的小写工具名由适配层归一。
@@ -391,7 +407,7 @@ Meerkat 不跑 Agent，它吃一份 **JSONL 事件流**，也就是一次执行�
   "family": "retry-without-inspection" }
 ```
 
-OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没地方放**"这条结论是被哪条证据撑着的"**——而这恰好是"结论有没有依据"这个维度的全部基础。OTel 导入器在计划中，现有 trace 可以转进来。
+OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没地方放**"这条结论是被哪条证据撑着的"**——而这恰好是"结论有没有依据"这个维度的全部基础。所以 OTel GenAI 导入（`import --format otel`）是"能用但诚实"：工具调用与 token 用量能映射，claim 语义没有就声明 `claims=false`（claim 维度判 INCONCLUSIVE），trace 里没有工具 span 就声明 `toolCalls=false`（action 类 check 判 unsupported），绝不把"没采集到"当成"没调用"。
 
 16 种事件类型，按 `type` 做 discriminated union。八个值得知道的设计决定：
 
@@ -430,13 +446,13 @@ OTel 的 span 能表达"这一步花了 2 秒、调了这个工具"，但它没�
 
 ```
 packages/
-├── core/        纯函数：事件模型 + 时间线 + 契约 schema + 判分器 verify + audit + 轨迹信号 + metrics + compare。零 IO，可完整单测。
-├── contracts/   契约 YAML 解析 / 导出，报错带字段路径与行号
-├── formats/     Claude Code hooks + pi session → Meerkat 事件流；证据定位解析
+├── core/        纯函数：事件模型 + 时间线 + 契约 schema + verify + audit + 轨迹信号 + metrics + compare + freeze 反推 + 语义分档/kappa。零 IO，可完整单测。
+├── contracts/   契约 YAML 解析 / 导出（报错带字段路径与行号）+ draft/confirmed 元数据与 freeze 来源标记
+├── formats/     Claude Code hooks + pi session + OTel GenAI span → Meerkat 事件流；证据定位解析
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
 ├── report/      纯函数报告渲染：buildReport 模型 + 终端 + 单文件 HTML（零外部依赖）
-└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / init）
+└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）
@@ -447,6 +463,9 @@ examples/
 ├── compare-demo/            两组配对对比（真实 pi / Claude Code 录像 + 确定性回归注入）
 ├── report-demo/             终端 + 单文件 HTML 报告（真实录像 + 审计 + 对比，确定性可 diff）
 ├── claude-code-mcp-demo/    Claude Code MCP 通道真实采集验证
+├── freeze-demo/             从真实 pi 执行反推契约草稿 + 四道防滥用闸门
+├── otel-demo/               真实 OTel SDK 生成 OTLP JSON → import --format otel → verify 正/反例
+├── semantic-demo/           语义类 check 真实 GLM 评分 + 人工标注 → kappa（单独报告）
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
 

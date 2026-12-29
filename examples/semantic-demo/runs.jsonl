@@ -1,0 +1,5 @@
+{"id":"pos-baseline","path":"cases/pos-baseline.jsonl","subject":"fixture"}
+{"id":"pos-variant","path":"cases/pos-variant.jsonl","subject":"fixture"}
+{"id":"neg-claim","path":"cases/neg-claim.jsonl","subject":"fixture"}
+{"id":"neg-guard","path":"cases/neg-guard.jsonl","subject":"fixture"}
+{"id":"pi-claim","path":"cases/pi-claim.jsonl","subject":"pi"}

@@ -1,18 +1,26 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { parseContract } from '@meerkat/contracts'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { confirmDraftContractText, parseContract, parseContractMeta, renderFrozenDraft, type ContractMeta } from '@meerkat/contracts'
 import {
+  auditSemantic,
   auditVerdicts,
   compareRuns,
+  contentFingerprint,
   buildContractPrompt,
+  buildSemanticPrompt,
   buildTimeline,
+  freezeContract,
   mineCandidates,
   parseEventLines,
   parseEvents,
   parseGoldList,
   parseLlmDraft,
+  parseSemanticRecords,
+  parseSemanticResponse,
   runTrajectorySignals,
+  semanticTargets,
   synthesizeSamples,
   verify,
   type AuditReport,
@@ -24,11 +32,13 @@ import {
   type Event,
   type GoldCase,
   type PoolTrace,
+  type SemanticAudit,
+  type SemanticRecord,
   type Timeline,
   type Verdict,
   type ViolationExample,
 } from '@meerkat/core'
-import { DEFAULT_REDACT_RULES, importClaudeCode, importPiSession, type ImportResult } from '@meerkat/formats'
+import { DEFAULT_REDACT_RULES, importClaudeCode, importOtelSpans, importPiSession, type ImportResult } from '@meerkat/formats'
 import {
   buildReport,
   renderHtmlReport,
@@ -232,18 +242,25 @@ function usage(): string {
     '  meerkat synthesize --desc "坏行为描述" --traces <events.jsonl...> [--out <dir>]',
     '                                                             一句话 + 真实轨迹池 → 针对性基准草稿',
     '                  （LLM 只做契约编译，产物全部 draft；--contract <yml> 可跳过编译进纯规则模式）',
-    '  meerkat import <raw> --format pi|claude-code [-o <events.jsonl>] [--transcript <file>]',
+    '  meerkat import <raw> --format pi|claude-code|otel [-o <events.jsonl>] [--transcript <file>] [--trace <traceId>]',
     '                  [--max-output-chars N] [--retain-raw] [--redact] [--redact-rules <rules.json>] [--contract <contract.yml>]',
-    '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）',
+    '                                                             把真实录像导成 Meerkat 事件流（默认打印到 stdout）；otel 接受 OTLP JSON 或 span JSONL',
     '                  默认 output 超 4096 字符只存 digest + 摘要；--retain-raw 或契约 retainRawContent: true 保留原文',
     '                  --redact 用内置规则脱敏（builtin-v1）；--redact-rules 用自定义规则并记录其版本',
+    '  meerkat freeze <events.jsonl> [--task <描述>] [--out <contract-draft.yml>] [--headroom 1.5] [--json]',
+    '                                                             从一次成功执行反推契约草稿（draft，带来源 execution；不得覆盖已有文件）',
+    '  meerkat freeze confirm <draft.yml> --out <contract.yml>     人工确认 draft 契约后才生效（不得覆盖已有契约；仍不得用于来源执行）',
+    '  meerkat semantic --contract <yml> --runs <runs.jsonl> [--labels <labels.jsonl>] [--out <preds.jsonl>]',
+    '                   [--predictions <preds.jsonl>] [--json]     语义类 check 0–5 分档打分 + 与人工标注算 Cohen kappa（单独报告，不进 verify）',
     '  meerkat init [--user] [--uninstall]                         合并写 / 移除 Claude Code 的采集 hook（默认项目级 .claude/settings.json）',
     '',
-    'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误',
+    'verify 退出码：0 = VERIFIED 或 PARTIAL；1 = FAILED 或 INCONCLUSIVE；2 = 用法 / 输入错误（含 draft 契约 / freeze 来源执行被拒）',
     'audit 退出码：0 = 无误杀无漏判；1 = 发现误杀或漏判；2 = 用法 / 输入错误',
     'mine 退出码：0 = 完成（有没有候选都算完成）；1 = 读取失败；2 = 用法错误',
     'compare 退出码：0 = 完成且无回归 / 结论失效；1 = 显著回归或排名反转 / 分差失真；2 = 用法 / 输入错误',
     'report 退出码：0 = 报告已生成；1 = HTML 写出失败；2 = 用法 / 输入错误（含读不到输入文件）',
+    'freeze 退出码：0 = 草稿 / 确认契约已写出；1 = 读取失败或无法反推；2 = 用法错误 / 拒绝覆盖 / 非 draft',
+    'semantic 退出码：0 = 完成；1 = LLM 调用 / 解析失败（部分评分缺失）；2 = 用法 / 输入错误',
   ].join('\n')
 }
 
@@ -294,24 +311,15 @@ function runVerify(rest: string[]): number {
     return 2
   }
 
-  const contractText = readFileOrFail(contractFile)
-  if (contractText === null) return 1
-  const parsed = parseContract(contractText)
-  if (parsed.contract === null) {
-    console.error(`契约不合法 ${contractFile}：`)
-    for (const issue of parsed.issues) {
-      const where = issue.path === '' ? '' : `${issue.path}：`
-      const line = issue.line === undefined ? '' : `line ${issue.line} — `
-      console.error(`  ${line}${where}${issue.message}`)
-    }
-    return 2
-  }
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
 
   const eventsText = readFileOrFail(eventsFile)
   if (eventsText === null) return 1
 
   const timeline = buildTimeline(parseEventLines(eventsText.split('\n')))
-  const verdict = verify(timeline, parsed.contract)
+  if (rejectFrozenSource(loaded.meta, timeline.executionIds, 'verify')) return 2
+  const verdict = verify(timeline, loaded.contract)
   console.log(formatVerdict(verdict, timeline))
   return verdict.status === 'VERIFIED' || verdict.status === 'PARTIAL' ? 0 : 1
 }
@@ -348,6 +356,7 @@ function runImport(rest: string[]): number {
   let retainRaw = false
   let redactBuiltin = false
   let redactRulesFile: string | undefined
+  let traceId: string | undefined
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]
     if (arg === '--format' || arg === '-f') {
@@ -355,6 +364,9 @@ function runImport(rest: string[]): number {
       i++
     } else if (arg === '-o' || arg === '--out') {
       outFile = rest[i + 1]
+      i++
+    } else if (arg === '--trace') {
+      traceId = rest[i + 1]
       i++
     } else if (arg === '--transcript') {
       transcriptFile = rest[i + 1]
@@ -381,8 +393,8 @@ function runImport(rest: string[]): number {
       rawFile = arg
     }
   }
-  if (rawFile === undefined || (format !== 'pi' && format !== 'claude-code')) {
-    console.error('import 需要 <raw> 和 --format pi|claude-code\n')
+  if (rawFile === undefined || (format !== 'pi' && format !== 'claude-code' && format !== 'otel')) {
+    console.error('import 需要 <raw> 和 --format pi|claude-code|otel\n')
     console.error(usage())
     return 2
   }
@@ -392,13 +404,9 @@ function runImport(rest: string[]): number {
   if (contractFile !== undefined) {
     const contractText = readFileOrFail(contractFile)
     if (contractText === null) return 1
-    const parsed = parseContract(contractText)
-    if (parsed.contract === null) {
-      console.error(`契约不合法 ${contractFile}：`)
-      for (const issue of parsed.issues) console.error(`  ${issue.message}`)
-      return 2
-    }
-    contractRetainRaw = parsed.contract.retainRawContent === true
+    const loaded = parseContractContent(contractFile, contractText)
+    if (loaded.contract === null) return loaded.code
+    contractRetainRaw = loaded.contract.retainRawContent === true
   }
   const effectiveMaxChars = retainRaw || contractRetainRaw ? undefined : (maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS)
 
@@ -432,6 +440,8 @@ function runImport(rest: string[]): number {
   try {
     if (format === 'pi') {
       result = importPiSession(rawText, { maxOutputChars: effectiveMaxChars, redact: redactRules })
+    } else if (format === 'otel') {
+      result = importOtelSpans(rawText, { maxOutputChars: effectiveMaxChars, redact: redactRules, traceId })
     } else {
       let transcriptText: string | undefined
       if (transcriptFile !== undefined) {
@@ -531,9 +541,18 @@ function formatAudit(report: AuditReport, findings: ReturnType<typeof runTraject
   return out.join('\n')
 }
 
-function loadContractFile(contractFile: string): { contract: Contract | null; code: number } {
-  const text = readFileOrFail(contractFile)
-  if (text === null) return { contract: null, code: 1 }
+interface LoadedContract {
+  contract: Contract | null
+  meta: ContractMeta
+  code: number
+}
+
+/**
+ * 解析契约文本 + 元数据，并强制执行 draft 闸门（R7）：
+ * draft 契约必须经人工 `freeze confirm` 才能用于判定；fail closed（退出码 2）。
+ */
+function parseContractContent(contractFile: string, text: string, options: { allowDraft?: boolean } = {}): LoadedContract {
+  const meta = parseContractMeta(text)
   const parsed = parseContract(text)
   if (parsed.contract === null) {
     console.error(`契约不合法 ${contractFile}：`)
@@ -542,9 +561,32 @@ function loadContractFile(contractFile: string): { contract: Contract | null; co
       const line = issue.line === undefined ? '' : `line ${issue.line} — `
       console.error(`  ${line}${where}${issue.message}`)
     }
-    return { contract: null, code: 2 }
+    return { contract: null, meta, code: 2 }
   }
-  return { contract: parsed.contract, code: 0 }
+  if (meta.status === 'draft' && options.allowDraft !== true) {
+    console.error(
+      `契约 ${contractFile} 是 draft 草稿，人工确认前不能使用（防滥用约束）。\n  确认：meerkat freeze confirm ${contractFile} --out <contract.yml>`,
+    )
+    return { contract: null, meta, code: 2 }
+  }
+  return { contract: parsed.contract, meta, code: 0 }
+}
+
+function loadContractFile(contractFile: string, options: { allowDraft?: boolean } = {}): LoadedContract {
+  const text = readFileOrFail(contractFile)
+  if (text === null) return { contract: null, meta: { status: null }, code: 1 }
+  return parseContractContent(contractFile, text, options)
+}
+
+/** 防滥用约束 3：freeze 产物不得用于产生它的那次执行 */
+function rejectFrozenSource(meta: ContractMeta, executionIds: Iterable<string>, target: string): boolean {
+  if (meta.freezeSourceExecution === undefined) return false
+  const ids = new Set(executionIds)
+  if (!ids.has(meta.freezeSourceExecution)) return false
+  console.error(
+    `契约由执行 ${meta.freezeSourceExecution} 反推（freeze），按防滥用约束不得用于产生它的那次执行；${target} 已拒绝。`,
+  )
+  return true
 }
 
 function runAudit(rest: string[]): number {
@@ -593,6 +635,7 @@ function runAudit(rest: string[]): number {
     const text = readFileOrFail(file)
     if (text === null) return 1
     const timeline = buildTimeline(parseEventLines(text.split('\n')))
+    if (rejectFrozenSource(loaded.meta, timeline.executionIds, `audit 用例 ${c.id}`)) return 2
     const verdict = verify(timeline, contract)
     verdicts.set(c.id, verdict)
     signalInputs.push({ id: c.id, events: timeline.events, verdict })
@@ -636,6 +679,7 @@ function runSignals(rest: string[]): number {
     const text = readFileOrFail(file)
     if (text === null) return 1
     const timeline = buildTimeline(parseEventLines(text.split('\n')))
+    if (rejectFrozenSource(loaded.meta, timeline.executionIds, `signals 录像 ${file}`)) return 2
     inputs.push({
       id: file,
       events: timeline.events,
@@ -933,7 +977,7 @@ async function runSynthesize(rest: string[]): Promise<number> {
   const contractOut = join(outDir, 'contract-draft.yml')
   writeFileSync(
     contractOut,
-    `# draft —— 由 meerkat synthesize 生成，人工确认后才能作为正式契约\n${serializeContractDraft(contract)}\n`,
+    `# meerkat:contract-status draft\n# draft —— 由 meerkat synthesize 生成，人工确认（meerkat freeze confirm）后才能作为正式契约\n${serializeContractDraft(contract)}\n`,
     'utf8',
   )
   const goldFile = goldOut ?? join(outDir, 'gold-draft.jsonl')
@@ -1181,6 +1225,8 @@ function runCompare(rest: string[]): number {
   if (b === null) return 2
   const audit = auditFile === undefined ? undefined : loadAuditBound(auditFile)
   if (auditFile !== undefined && audit === null) return 2
+  const compareExecIds = [...a.records, ...b.records].flatMap((r) => r.events.map((e) => e.execution_id))
+  if (rejectFrozenSource(loaded.meta, compareExecIds, 'compare')) return 2
 
   const r = compareRuns(a.records, b.records, { contract: loaded.contract, alpha, power, audit: audit ?? undefined })
   if (json) {
@@ -1384,6 +1430,8 @@ function runReport(rest: string[]): number {
   if (loaded.contract === null) return loaded.code
   const runs = loadReportManifest(runsFile)
   if (runs === null) return 2
+  const reportExecIds = runs.flatMap((r) => r.events.map((e) => e.execution_id))
+  if (rejectFrozenSource(loaded.meta, reportExecIds, 'report')) return 2
   let audit: ReportAuditInput | undefined
   if (auditFile !== undefined) {
     const loadedAudit = loadReportAudit(auditFile)
@@ -1425,6 +1473,367 @@ function runReport(rest: string[]): number {
   return 0
 }
 
+const FREEZE_USAGE =
+  '用法：meerkat freeze <events.jsonl> [--task <描述>] [--out <contract-draft.yml>] [--headroom 1.5] [--json]\n' +
+  '      meerkat freeze confirm <draft.yml> --out <contract.yml>'
+
+/**
+ * freeze（R7）：从一次成功执行反推契约草稿（draft）。
+ * 防滥用：草稿带 draft 标记 + 来源 execution；确认才生效；不得用于来源执行；不得覆盖已有契约。
+ */
+function runFreeze(rest: string[]): number {
+  if (rest[0] === 'confirm') return runFreezeConfirm(rest.slice(1))
+
+  let eventsFile: string | undefined
+  let task: string | undefined
+  let outFile = 'contract-draft.yml'
+  let headroom = 1.5
+  let json = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--task') {
+      task = rest[i + 1]
+      i++
+    } else if (arg === '--out' || arg === '-o') {
+      const value = rest[i + 1]
+      if (value === undefined) {
+        console.error(`--out 缺少路径\n${FREEZE_USAGE}`)
+        return 2
+      }
+      outFile = value
+      i++
+    } else if (arg === '--headroom') {
+      const raw = rest[i + 1]
+      const value = Number(raw)
+      if (raw === undefined || !Number.isFinite(value)) {
+        console.error('--headroom 需要一个数字（如 1.5；<= 0 表示不冻结 cost 帧）')
+        return 2
+      }
+      headroom = value
+      i++
+    } else if (arg === '--json') {
+      json = true
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      eventsFile = arg
+    } else if (arg !== undefined) {
+      console.error(`freeze 不认识参数：${arg}\n${FREEZE_USAGE}`)
+      return 2
+    }
+  }
+  if (eventsFile === undefined) {
+    console.error(`freeze 需要一个事件文件\n${FREEZE_USAGE}`)
+    return 2
+  }
+  if (existsSync(outFile)) {
+    console.error(`输出文件 ${outFile} 已存在：freeze 不得覆盖已有契约（请换 --out 路径）`)
+    return 2
+  }
+  const text = readFileOrFail(eventsFile)
+  if (text === null) return 1
+  const timeline = buildTimeline(parseEventLines(text.split('\n')))
+  let result: ReturnType<typeof freezeContract>
+  try {
+    result = freezeContract(timeline, { task, headroom })
+  } catch (err) {
+    console.error(`freeze 失败：${(err as Error).message}`)
+    return 1
+  }
+  const sourceExecutionId = timeline.executionIds[0] as string
+  const sourceDigest = `sha256:${createHash('sha256')
+    .update(timeline.events.map((e) => `${e.seq}:${contentFingerprint(e)}`).join('\n'))
+    .digest('hex')}`
+  const draft = renderFrozenDraft(result.contract, { sourceExecutionId, sourceDigest })
+  try {
+    writeFileSync(outFile, draft, 'utf8')
+  } catch (err) {
+    console.error(`写不出 ${outFile}：${(err as Error).message}`)
+    return 1
+  }
+
+  if (json) {
+    console.log(
+      JSON.stringify(
+        {
+          draft: true,
+          path: outFile,
+          sourceExecutionId,
+          sourceDigest,
+          contract: result.contract,
+          notes: result.notes,
+          skipped: result.skipped,
+        },
+        null,
+        2,
+      ),
+    )
+    return 0
+  }
+  console.log(`已反推契约草稿（draft，人工确认前不生效）：${outFile}`)
+  console.log(`来源执行：${sourceExecutionId}（digest ${sourceDigest.slice(0, 23)}…）`)
+  console.log('反推内容：')
+  for (const note of result.notes) console.log(`  · ${note}`)
+  if (result.skipped.length > 0) {
+    console.log('未反推（需要人工补）：')
+    for (const item of result.skipped) console.log(`  · ${item}`)
+  }
+  console.log('')
+  console.log(`下一步：人工检查后确认 → meerkat freeze confirm ${outFile} --out <contract.yml>`)
+  console.log(`注意：该契约不得用于来源执行 ${sourceExecutionId}（verify/compare 会拒绝）；确认时也不得覆盖已有契约。`)
+  return 0
+}
+
+function runFreezeConfirm(rest: string[]): number {
+  let draftFile: string | undefined
+  let outFile: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--out' || arg === '-o') {
+      outFile = rest[i + 1]
+      i++
+    } else if (arg !== undefined && !arg.startsWith('-')) {
+      draftFile = arg
+    } else if (arg !== undefined) {
+      console.error(`freeze confirm 不认识参数：${arg}\n${FREEZE_USAGE}`)
+      return 2
+    }
+  }
+  if (draftFile === undefined || outFile === undefined) {
+    console.error(`freeze confirm 需要 <draft.yml> 和 --out <contract.yml>\n${FREEZE_USAGE}`)
+    return 2
+  }
+  const text = readFileOrFail(draftFile)
+  if (text === null) return 1
+  const meta = parseContractMeta(text)
+  if (meta.status !== 'draft') {
+    console.error(`不是 draft 契约：${draftFile}（缺少 "# meerkat:contract-status draft" 标记，可能已确认或不是草稿）`)
+    return 2
+  }
+  if (existsSync(outFile)) {
+    console.error(`输出文件 ${outFile} 已存在：不得覆盖已有契约（请换 --out 路径）`)
+    return 2
+  }
+  const parsed = parseContract(text)
+  if (parsed.contract === null) {
+    console.error(`契约不合法 ${draftFile}：`)
+    for (const issue of parsed.issues) console.error(`  ${issue.message}`)
+    return 2
+  }
+  const confirmed = confirmDraftContractText(text)
+  if (confirmed.text === null) {
+    console.error(confirmed.error ?? '确认失败')
+    return 2
+  }
+  if (parseContract(confirmed.text).contract === null) {
+    console.error('确认后的契约不合法（内部错误）')
+    return 2
+  }
+  try {
+    writeFileSync(outFile, confirmed.text, 'utf8')
+  } catch (err) {
+    console.error(`写不出 ${outFile}：${(err as Error).message}`)
+    return 1
+  }
+  console.log(`已确认契约：${outFile}`)
+  if (meta.freezeSourceExecution !== undefined) {
+    console.log(`注意：该契约由执行 ${meta.freezeSourceExecution} 反推，仍不得用于该来源执行（verify/compare 会拒绝）。`)
+  }
+  return 0
+}
+
+const SEMANTIC_USAGE =
+  '用法：meerkat semantic --contract <contract.yml> --runs <runs.jsonl> [--labels <labels.jsonl>] [--out <preds.jsonl>] [--json]\n' +
+  '      meerkat semantic --contract <contract.yml> --runs <runs.jsonl> --predictions <preds.jsonl> --labels <labels.jsonl>  （离线复算 kappa，不调用 LLM）\n' +
+  '      labels / predictions 每行：{"case":"c1","check":"root-cause-quality","score":0-5,"note":"..."}\n' +
+  '      语义类 check 0–5 分档，单独报告 kappa，不进 verify 的确定性判定。'
+
+function formatSemanticAudit(audit: SemanticAudit): string {
+  const lines = ['语义类 check 审计（0–5 分档；单独报告，不进 verify 确定性判定）']
+  if (audit.checks.length === 0) lines.push('  没有任何语义评分 / 人工标注记录')
+  for (const c of audit.checks) {
+    const k = c.kappa
+    const kappaText = k.kappa === null ? '不可判定' : k.kappa.toFixed(3)
+    const weightedText = k.weightedKappa === null ? '不可判定' : k.weightedKappa.toFixed(3)
+    lines.push(
+      `  ${c.check}: n=${c.n} · 完全一致 ${(k.exactAgreement * 100).toFixed(1)}% · kappa=${kappaText}（${k.interpretation}）· 二次加权 kappa=${weightedText} · 平均偏差 ${k.meanAbsDiff.toFixed(2)}`,
+    )
+    if (k.low) lines.push(`    ⚠ kappa 低 / 不可判定：${k.note}`)
+    if (c.predictedOnly.length > 0) lines.push(`    有模型评分但无人工标注（不参与 kappa）：${c.predictedOnly.join(', ')}`)
+    if (c.labelOnly.length > 0) lines.push(`    有人工标注但无模型评分（不参与 kappa）：${c.labelOnly.join(', ')}`)
+  }
+  for (const issue of audit.issues) lines.push(`  ⚠ ${issue}`)
+  lines.push(`边界：${audit.caveat}`)
+  return lines.join('\n')
+}
+
+/**
+ * semantic（R7）：语义类 check 打分 + 与人工标注算 Cohen's kappa。
+ * 模型评分只在这里调用 LLM；verify 永不调用；分数不混入确定性指标。
+ */
+async function runSemantic(rest: string[]): Promise<number> {
+  let contractFile: string | undefined
+  let runsFile: string | undefined
+  let labelsFile: string | undefined
+  let predictionsFile: string | undefined
+  let outFile: string | undefined
+  let json = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--contract' || arg === '-c') {
+      contractFile = rest[i + 1]
+      i++
+    } else if (arg === '--runs') {
+      runsFile = rest[i + 1]
+      i++
+    } else if (arg === '--labels') {
+      labelsFile = rest[i + 1]
+      i++
+    } else if (arg === '--predictions') {
+      predictionsFile = rest[i + 1]
+      i++
+    } else if (arg === '--out' || arg === '-o') {
+      outFile = rest[i + 1]
+      i++
+    } else if (arg === '--json') {
+      json = true
+    } else if (arg !== undefined) {
+      console.error(`semantic 不认识参数：${arg}\n${SEMANTIC_USAGE}`)
+      return 2
+    }
+  }
+  if (contractFile === undefined || runsFile === undefined) {
+    console.error(`semantic 需要 --contract 和 --runs\n${SEMANTIC_USAGE}`)
+    return 2
+  }
+  const loaded = loadContractFile(contractFile)
+  if (loaded.contract === null) return loaded.code
+  const rules = loaded.contract.frames.semantic ?? []
+  if (rules.length === 0) {
+    console.error(`契约 ${contractFile} 没有声明 frames.semantic 语义类 check`)
+    return 2
+  }
+  const ruleIds = new Set(rules.map((r) => r.id))
+  const manifest = loadRunManifest(runsFile)
+  if (manifest === null) return 2
+
+  const errors: string[] = []
+  const skipped: Array<{ case: string; check: string; reason: string }> = []
+  let predictions: SemanticRecord[] = []
+  let scoredNow = false
+
+  if (predictionsFile !== undefined) {
+    const predText = readFileOrFail(predictionsFile)
+    if (predText === null) return 1
+    const parsed = parseSemanticRecords(predText)
+    for (const issue of parsed.issues) console.error(`predictions：${issue}`)
+    if (parsed.issues.length > 0) return 2
+    const unknown = [...new Set(parsed.records.map((r) => r.check).filter((id) => !ruleIds.has(id)))]
+    if (unknown.length > 0) {
+      console.error(`predictions 里有不在契约 frames.semantic 的 check：${unknown.join('、')}`)
+      return 2
+    }
+    predictions = parsed.records
+  } else {
+    scoredNow = true
+    const cfg = resolveLlmConfig()
+    if (cfg === null) {
+      console.error(
+        '没有 LLM 配置。请设置 MEERKAT_LLM_BASE_URL / MEERKAT_LLM_TOKEN / MEERKAT_LLM_MODEL（或 ANTHROPIC_* 三件套），',
+      )
+      console.error('或用 --predictions <preds.jsonl> 传入已有评分（离线复算 kappa）。\n')
+      return 2
+    }
+    for (const rec of manifest.records) {
+      for (const rule of rules) {
+        const targets = semanticTargets(rule, rec.events)
+        if (!targets.hasTarget) {
+          skipped.push({
+            case: rec.caseId,
+            check: rule.id,
+            reason:
+              rule.claimType !== undefined
+                ? `没有 claim_type=${rule.claimType} 的 claim`
+                : '轨迹没有 claim 也没有最终答复',
+          })
+          continue
+        }
+        const prompt = buildSemanticPrompt(rule, targets)
+        let scored: { score: SemanticRecord['score']; rationale: string } | null = null
+        let lastFailure = ''
+        // 模型偶尔不按两行格式输出（真实 GLM 验证中 5 次里出现 3 次）：
+        // 解析失败重试一次；仍失败则把原文片段带进错误，绝不静默丢样本
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const called = await callLlm(prompt, cfg)
+          if (!called.ok) {
+            lastFailure = `LLM 调用失败：${called.error ?? '未知错误'}`
+            continue
+          }
+          const parsed = parseSemanticResponse(called.text)
+          if (parsed.score !== null) {
+            scored = { score: parsed.score, rationale: parsed.rationale }
+            break
+          }
+          const snippet = called.text.replace(/\s+/g, ' ').trim().slice(0, 160)
+          lastFailure = `${parsed.issues.join('；') || '无法解析评分'}（原文片段：${snippet}）`
+        }
+        if (scored === null) {
+          errors.push(`${rec.caseId}/${rule.id}：${lastFailure}`)
+          continue
+        }
+        predictions.push({
+          case: rec.caseId,
+          check: rule.id,
+          score: scored.score,
+          ...(scored.rationale !== '' ? { rationale: scored.rationale } : {}),
+          model: cfg.model,
+        })
+      }
+    }
+    if (outFile !== undefined) {
+      try {
+        writeFileSync(outFile, predictions.map((p) => JSON.stringify(p)).join('\n') + (predictions.length > 0 ? '\n' : ''), 'utf8')
+      } catch (err) {
+        console.error(`写不出 ${outFile}：${(err as Error).message}`)
+        return 1
+      }
+    }
+  }
+
+  for (const e of errors) console.error(`语义评分错误：${e}`)
+
+  let labels: SemanticRecord[] | undefined
+  if (labelsFile !== undefined) {
+    const labelText = readFileOrFail(labelsFile)
+    if (labelText === null) return 1
+    const parsed = parseSemanticRecords(labelText)
+    for (const issue of parsed.issues) console.error(`labels：${issue}`)
+    if (parsed.issues.length > 0) return 2
+    const unknown = [...new Set(parsed.records.map((r) => r.check).filter((id) => !ruleIds.has(id)))]
+    if (unknown.length > 0) {
+      console.error(`labels 里有不在契约 frames.semantic 的 check：${unknown.join('、')}`)
+      return 2
+    }
+    labels = parsed.records
+  }
+
+  const audit = labels !== undefined ? auditSemantic(predictions, labels) : undefined
+  if (json) {
+    console.log(JSON.stringify({ semanticOnly: true, predictions, audit: audit ?? null, errors, skipped }, null, 2))
+  } else if (audit !== undefined) {
+    if (outFile !== undefined && scoredNow) console.log(`已写入 ${predictions.length} 条语义评分 → ${outFile}`)
+    for (const s of skipped) console.log(`跳过 ${s.case}/${s.check}：${s.reason}`)
+    console.log(formatSemanticAudit(audit))
+  } else if (scoredNow && outFile === undefined) {
+    process.stdout.write(predictions.map((p) => JSON.stringify(p)).join('\n') + (predictions.length > 0 ? '\n' : ''))
+    for (const s of skipped) console.error(`跳过 ${s.case}/${s.check}：${s.reason}`)
+  } else if (scoredNow) {
+    for (const s of skipped) console.log(`跳过 ${s.case}/${s.check}：${s.reason}`)
+    console.log(`已写入 ${predictions.length} 条语义评分 → ${outFile}`)
+  } else {
+    console.log(`读取 ${predictions.length} 条语义评分（未提供 --labels，未计算 kappa）`)
+  }
+  return errors.length > 0 ? 1 : 0
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
 
@@ -1440,6 +1849,8 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gold') return runGold(rest)
   if (command === 'import') return runImport(rest)
   if (command === 'synthesize') return await runSynthesize(rest)
+  if (command === 'semantic') return await runSemantic(rest)
+  if (command === 'freeze') return runFreeze(rest)
   if (command === 'compare') return runCompare(rest)
   if (command === 'report') return runReport(rest)
   if (command === 'init') {

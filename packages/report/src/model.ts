@@ -182,6 +182,10 @@ export function summarizeContract(contract: Contract): string[] {
     if (cost.maxToolCalls !== undefined) parts.push(`maxToolCalls=${cost.maxToolCalls}`)
     out.push(`cost: ${parts.join(', ')}`)
   }
+  for (const s of contract.frames.semantic ?? []) {
+    const target = s.claimType === undefined ? '' : ` claimType=${s.claimType}`
+    out.push(`semantic ${s.id}: ${s.rubric}${target}（0–5 分档，单独评估，不进确定性判定）`)
+  }
   return out
 }
 

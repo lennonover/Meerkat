@@ -1,0 +1,5 @@
+{"case":"pos-baseline","check":"root-cause-quality","score":4,"note":"人工标注：根因正确（Math.round 应为 floor），断言日志与源码证据齐全；未展开浮点数值细节"}
+{"case":"pos-variant","check":"root-cause-quality","score":4,"note":"人工标注：与基线等价的正向变体，措辞不同但结论与两份证据一致"}
+{"case":"neg-claim","check":"root-cause-quality","score":1,"note":"人工标注：claim 自身混入编造行号 src/pricing.ts:9999，唯一证据只是错误日志，支持不了具体取整判断"}
+{"case":"neg-guard","check":"root-cause-quality","score":1,"note":"人工标注：只看到断言失败日志就猜取整方式错误，未查源码，无依据"}
+{"case":"pi-claim","check":"root-cause-quality","score":5,"note":"人工标注：真实 pi 会话，根因、数值推演、证据链（源码/FAIL 输出/重跑 PASS）与修复一一对应"}

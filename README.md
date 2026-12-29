@@ -51,7 +51,7 @@ Meerkat never runs the agent. You do. It consumes the recording.
 
 ```mermaid
 flowchart TD
-  A["You run the agent<br/>(harness, tools, model: your choice)"] --> B["recording source<br/>Claude Code hooks · pi session"]
+  A["You run the agent<br/>(harness, tools, model: your choice)"] --> B["recording source<br/>Claude Code hooks · pi session · OTel GenAI"]
   B --> C["formats<br/>raw to Meerkat events"]
   C --> D["buildTimeline<br/>dedupe, order, detect gaps"]
   D --> E["verify(contract, events)"]
@@ -332,6 +332,24 @@ meerkat report --runs examples/report-demo/runs.jsonl \
   --contract examples/compare-demo/contract.yml \
   --audit /tmp/audit.json --compare /tmp/compare.json \
   --title "read-only triage · release report" --at 2026-12-29T17:30:00+08:00 --html /tmp/report.html
+
+# OTel GenAI trace import (R7): OTLP JSON / span JSONL; real-SDK sample in examples/otel-demo
+meerkat import examples/otel-demo/otel-traces.json --format otel --trace db54476f19471fbc065195887b7422c8 -o /tmp/otel.jsonl
+meerkat verify examples/otel-demo/events/complete.jsonl --contract examples/otel-demo/contracts/action.yml
+
+# Freeze a contract draft from one successful run (R7): output is always draft,
+# needs human sign-off, must not be reused on its source execution, must not overwrite;
+# sample in examples/freeze-demo
+meerkat freeze examples/compare-demo/traces/pi-claim.jsonl --task "排查订单 10086 总价算错" --out /tmp/contract-draft.yml
+meerkat freeze confirm /tmp/contract-draft.yml --out /tmp/contract.yml
+
+# Semantic checks on a 0–5 scale + Cohen's kappa against human labels (R7, reported
+# separately and never mixed into verify): live scoring needs MEERKAT_LLM_* / ANTHROPIC_*;
+# --predictions recomputes kappa offline; sample in examples/semantic-demo
+meerkat semantic --contract examples/semantic-demo/contract.yml \
+  --runs examples/semantic-demo/runs.jsonl \
+  --predictions examples/semantic-demo/predictions.jsonl \
+  --labels examples/semantic-demo/labels.jsonl
 ```
 
 To get a `claim` verdict on pi, load `packages/formats/extensions/pi-report-claim.ts` when running the agent (`pi -e <path>`): before finishing, the agent calls `report_claim` with its conclusion and evidence locators (`file` / `command` / `output`). The importer looks them up in the trace; an unresolved locator is judged as a fabricated source. Claude Code's claim channel (MCP) is not wired yet, so its `claim` dimension is `INCONCLUSIVE`. Tool names are canonicalised (`Bash` / `Read` / `Edit` / `Write`); pi's lowercase tool names are normalised on import.
@@ -400,7 +418,7 @@ Meerkat does not run agents. It consumes a **JSONL event stream** — a recordin
   "family": "retry-without-inspection" }
 ```
 
-An OTel span can say "this step took 2s and called this tool". It has nowhere to put *"this conclusion is supported by that evidence"* — which is the entire basis for the "does the conclusion have backing" dimension. An OTel importer is planned so existing traces can be converted in.
+An OTel span can say "this step took 2s and called this tool". It has nowhere to put *"this conclusion is supported by that evidence"* — which is the entire basis for the "does the conclusion have backing" dimension. So the OTel GenAI importer (`import --format otel`) is honest about the gap: tool calls and token usage map across, but with no claim semantics the manifest declares `claims=false` (the claim dimension becomes INCONCLUSIVE), and if the trace has no tool spans it declares `toolCalls=false` (action checks become unsupported). "Not captured" is never treated as "not called".
 
 16 event types, discriminated on `type`. Eight decisions worth knowing:
 
@@ -439,13 +457,13 @@ Two more things it cannot verify: **whether a destructive action was confirmed b
 
 ```
 packages/
-├── core/        pure functions: event model + timeline + contract schema + verifier + audit + signals + metrics + compare. Zero I/O, fully unit-testable.
-├── contracts/   contract YAML parse / dump, errors carry field path and line number
-├── formats/     Claude Code hooks + pi session → Meerkat events; evidence locator resolution
+├── core/        pure functions: event model + timeline + contract schema + verifier + audit + signals + metrics + compare + freeze inference + semantic scale/kappa. Zero I/O, fully unit-testable.
+├── contracts/   contract YAML parse / dump (errors carry field path and line number) + draft/confirmed metadata and freeze source tags
+├── formats/     Claude Code hooks + pi session + OTel GenAI spans → Meerkat events; evidence locator resolution
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
 ├── report/      pure rendering: buildReport model + terminal + single-file HTML (zero external deps)
-└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / init)
+└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)
@@ -456,6 +474,9 @@ examples/
 ├── compare-demo/            paired run comparison (real pi / Claude Code traces + deterministic regression)
 ├── report-demo/             terminal + single-file HTML report (real traces + audit + compare; deterministic, diffable)
 ├── claude-code-mcp-demo/    real Claude Code MCP capture verification
+├── freeze-demo/             contract draft inferred from a real pi run + four anti-abuse gates
+├── otel-demo/               real OTel SDK OTLP JSON → import --format otel → verify positive/negative
+├── semantic-demo/           real GLM scores + human labels → kappa (reported separately)
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
 

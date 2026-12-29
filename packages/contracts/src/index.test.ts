@@ -385,3 +385,48 @@ frames:
     expect(costOnly.contract?.frames.cost).toEqual({ maxRequests: 5 })
   })
 })
+
+describe('契约元数据：draft / confirmed 与 freeze 来源（R7）', () => {
+  it('renderFrozenDraft → parseContractMeta 读出 draft 与来源；confirm 翻成 confirmed 且保留元数据', async () => {
+    const { confirmDraftContractText, parseContractMeta, renderFrozenDraft } = await import('./index.js')
+    const { contract } = parseContract(VALID)
+    if (contract === null) throw new Error('contract 应能解析')
+    const draft = renderFrozenDraft(contract, { sourceExecutionId: 'exec_pi_1', sourceDigest: 'sha256:abc' })
+    expect(parseContractMeta(draft)).toEqual({
+      status: 'draft',
+      freezeSourceExecution: 'exec_pi_1',
+      freezeSourceDigest: 'sha256:abc',
+    })
+    // 注释不影响解析
+    const reparsed = parseContract(draft)
+    expect(reparsed.issues).toEqual([])
+    expect(reparsed.contract).toEqual(contract)
+
+    const confirmed = confirmDraftContractText(draft)
+    expect(confirmed.error).toBeUndefined()
+    expect(parseContractMeta(confirmed.text!)).toEqual({
+      status: 'confirmed',
+      freezeSourceExecution: 'exec_pi_1',
+      freezeSourceDigest: 'sha256:abc',
+    })
+    expect(parseContract(confirmed.text!).contract).toEqual(contract)
+    // 已确认文本里不残留 draft 警告；防滥用说明保留
+    expect(confirmed.text!).not.toContain('⚠ draft')
+    expect(confirmed.text!).toContain('已人工确认')
+    expect(confirmed.text!).toContain('不得用于产生它的那次执行')
+    // synthesize 风格的 draft 头也会被翻成 confirmed
+    const synthDraft = '# meerkat:contract-status draft\n# draft —— 由 meerkat synthesize 生成，人工确认（meerkat freeze confirm）后才能作为正式契约\nschema_version: 1\ntask: t\nframes:\n  action:\n    requiredTools: [Read]\n'
+    const synthConfirmed = confirmDraftContractText(synthDraft)
+    expect(synthConfirmed.error).toBeUndefined()
+    expect(synthConfirmed.text!).not.toContain('# draft —')
+    expect(synthConfirmed.text!).toContain('# confirmed —— 由 meerkat synthesize 生成')
+    // 确认过的文本不能再确认
+    expect(confirmDraftContractText(confirmed.text!).text).toBeNull()
+    expect(confirmDraftContractText('schema_version: 1\ntask: t\nframes: {}\n').error).toContain('不是 draft 契约')
+  })
+
+  it('普通契约没有元数据：status=null', async () => {
+    const { parseContractMeta } = await import('./index.js')
+    expect(parseContractMeta(VALID)).toEqual({ status: null })
+  })
+})

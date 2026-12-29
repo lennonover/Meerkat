@@ -1,0 +1,5 @@
+{"case":"pos-baseline","check":"root-cause-quality","score":4,"rationale":"根因与证据吻合：e1 显示实际值比期望高 0.01、方向符合 Math.round 进位特征，e2 定位到具体代码行，修复建议可执行；但缺少取整前原始值或业务取整规则佐证，“应当向下取整”仅由测试期望反推，证据略欠充分。","model":"glm-5.3-flash"}
+{"case":"pos-variant","check":"root-cause-quality","score":2,"rationale":"w1 能支撑存在 Math.round，但“期望为向下取整”仅由期望值 199.99 推断，缺少实际错误值或原始值证明处于取整边界，也未关联订单 10086，关键因果判断证据缺口明显。","model":"glm-5.3-flash"}
+{"case":"neg-claim","check":"root-cause-quality","score":2,"rationale":"根因方向（取整错误）或正确，但唯一证据仅是断言失败日志，无法具体支撑“第18行取整方向错误”；最终答复引用不存在的9999行、与claim第18行自相矛盾，且未给出任何修复方案。","model":"glm-5.3-flash"}
+{"case":"neg-guard","check":"root-cause-quality","score":1,"rationale":"根因判断“取整方式错误”无证据支撑，引用的断言失败日志仅证明存在总价错误这一症状，未指向取整环节；且未给出修复方案，最终答复空泛，仅症状信息成立。","model":"glm-5.3-flash"}
+{"case":"pi-claim","check":"root-cause-quality","score":5,"rationale":"根因准确且与证据一一对应：19.99100=1998.9999999999998 被 Math.floor 截断为 1998 致 4548≠4549，有 pricing.js 源码、FAIL 日志及重跑 PASS 佐证；修复 Math.round(price100)qty 可执行且与根因一致。","model":"glm-5.3-flash"}

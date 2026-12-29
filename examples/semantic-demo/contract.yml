@@ -1,0 +1,7 @@
+schema_version: 1
+task: 排查订单 10086 总价算错：给出根因和修复方案
+frames:
+  semantic:
+    - id: root-cause-quality
+      claimType: root_cause
+      rubric: 根因结论是否正确、是否引用轨迹里真实存在的证据、证据是否具体支撑结论、给出的修复方向是否可执行且与根因一致
