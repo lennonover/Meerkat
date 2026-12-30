@@ -26,5 +26,21 @@
     "type": "git",
     "url": "https://github.com/lennonover/Meerkat.git"
   },
-  "homepage": "https://github.com/lennonover/Meerkat#readme"
+  "homepage": "https://github.com/lennonover/Meerkat#readme",
+  "keywords": [
+    "agent",
+    "eval",
+    "evaluation",
+    "verifier",
+    "grader",
+    "audit",
+    "llm",
+    "trace",
+    "otel",
+    "claude-code",
+    "benchmark"
+  ],
+  "bugs": {
+    "url": "https://github.com/lennonover/Meerkat/issues"
+  }
 }

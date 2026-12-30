@@ -5,7 +5,17 @@
   <p>
     <a href="README.md">English</a>
     ·
+    <a href="CONTRIBUTING.md">参与贡献</a>
+    ·
+    <a href="CHANGELOG.md">更新日志</a>
+    ·
     <a href="LICENSE">MIT</a>
+  </p>
+  <p>
+    <a href="https://www.npmjs.com/package/@meerkat/cli"><img src="https://img.shields.io/npm/v/@meerkat/cli" alt="npm version"></a>
+    <a href="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml"><img src="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://img.shields.io/badge/node-%3E%3D22-brightgreen"><img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   </p>
 </div>
 
@@ -252,6 +262,14 @@ guards:
 npx -y @meerkat/cli demo
 ```
 
+**安装为全局命令：**
+
+```bash
+npm install -g @meerkat/cli
+meerkat demo
+# 或作为项目开发依赖：pnpm add -D @meerkat/cli
+```
+
 **或 clone 后跑本地 bin：**
 
 ```bash
@@ -493,6 +511,22 @@ examples/
 ├── semantic-demo/           语义类 check 真实 GLM 评分 + 人工标注 → kappa（单独报告）
 └── fixtures/defects.jsonl   故意弄坏的事件流
 ```
+
+## 开发
+
+```bash
+git clone git@github.com:lennonover/Meerkat.git
+cd Meerkat
+pnpm install
+pnpm typecheck       # 全 workspace，含测试文件类型检查
+pnpm build           # 清空 dist 后编译（不含测试产物）
+pnpm test            # vitest，20 文件 / 314 条
+npx meerkat demo     # 本地 workspace bin → packages/cli/bin/meerkat.mjs
+```
+
+发版按依赖顺序发布 5 个包（`@meerkat/core` / `contracts` / `formats` / `report` / `cli`），
+由 `.github/workflows/publish.yml` 执行（手动触发或打 `v*` tag，需 `NPM_TOKEN`）。
+PR 必须遵守的设计不变量见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## License
 

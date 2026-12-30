@@ -32,5 +32,21 @@
     "dist",
     "hook.mjs",
     "demo"
-  ]
+  ],
+  "keywords": [
+    "agent",
+    "eval",
+    "evaluation",
+    "verifier",
+    "grader",
+    "audit",
+    "llm",
+    "trace",
+    "otel",
+    "claude-code",
+    "benchmark"
+  ],
+  "bugs": {
+    "url": "https://github.com/lennonover/Meerkat/issues"
+  }
 }

@@ -5,7 +5,17 @@
   <p>
     <a href="README.zh-CN.md">简体中文</a>
     ·
+    <a href="CONTRIBUTING.md">Contributing</a>
+    ·
+    <a href="CHANGELOG.md">Changelog</a>
+    ·
     <a href="LICENSE">MIT</a>
+  </p>
+  <p>
+    <a href="https://www.npmjs.com/package/@meerkat/cli"><img src="https://img.shields.io/npm/v/@meerkat/cli" alt="npm version"></a>
+    <a href="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml"><img src="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://img.shields.io/badge/node-%3E%3D22-brightgreen"><img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   </p>
 </div>
 
@@ -251,6 +261,14 @@ a clone, `npx meerkat` resolves to the local workspace bin.
 
 ```bash
 npx -y @meerkat/cli demo
+```
+
+**Install as a CLI:**
+
+```bash
+npm install -g @meerkat/cli
+meerkat demo
+# or as a dev dependency: pnpm add -D @meerkat/cli
 ```
 
 **Or clone and run the local bin:**
@@ -506,6 +524,23 @@ examples/
 ├── semantic-demo/           real GLM scores + human labels → kappa (reported separately)
 └── fixtures/defects.jsonl   deliberately broken stream
 ```
+
+## Development
+
+```bash
+git clone git@github.com:lennonover/Meerkat.git
+cd Meerkat
+pnpm install
+pnpm typecheck       # all workspace packages, including test files
+pnpm build           # clean dist + compile (test files excluded)
+pnpm test            # vitest, 20 files / 314 tests
+npx meerkat demo     # local workspace bin -> packages/cli/bin/meerkat.mjs
+```
+
+Releases publish 5 packages (`@meerkat/core`, `@meerkat/contracts`, `@meerkat/formats`,
+`@meerkat/report`, `@meerkat/cli`) in dependency order via `.github/workflows/publish.yml`
+(manual dispatch or `v*` tag; needs `NPM_TOKEN`). See [CONTRIBUTING.md](CONTRIBUTING.md)
+for the design invariants every PR must preserve.
 
 ## License
 
