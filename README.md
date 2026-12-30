@@ -243,13 +243,34 @@ guards:
 
 ## Try it
 
-Requires Node ≥ 22 and pnpm.
+Requires Node ≥ 22 (pnpm only for local development). The npm package name `meerkat` is
+already taken, so the published package is `@meerkat/cli` with bin name `meerkat`; inside
+a clone, `npx meerkat` resolves to the local workspace bin.
+
+**Fastest — no clone, no config, no API key (~2s):**
+
+```bash
+npx -y @meerkat/cli demo
+```
+
+**Or clone and run the local bin:**
 
 ```bash
 git clone git@github.com:lennonover/Meerkat.git
 cd Meerkat
 pnpm install
 pnpm build
+npx meerkat demo            # built-in fixtures, no network / no LLM / no config
+```
+
+`meerkat demo` walks through `timeline → verify → audit → signals → compare → report`,
+prints the terminal summary, and writes a single-file HTML report to a temp directory
+(`--out <dir>` to keep it). It exits 0 even though the bundled comparison detects a
+significant regression — showing a trustworthy score is the point.
+
+Then explore the individual commands:
+
+```bash
 
 # A clean 14-event execution
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
@@ -463,7 +484,13 @@ packages/
 │   ├── fixtures/     real capture samples (shared by tests and demos)
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
 ├── report/      pure rendering: buildReport model + terminal + single-file HTML (zero external deps)
-└── cli/         command entry (timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init)
+└── cli/         command entry (demo / timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init)
+    ├── demo/    self-contained fixtures shipped with @meerkat/cli (npx meerkat demo)
+    ├── bin/     local bin shim for `npx meerkat` inside a clone
+    └── hook.mjs Claude Code capture hook installed by `meerkat init`
+.github/workflows/
+├── ci.yml       typecheck / build / test / npx meerkat demo / pack smoke test
+└── publish.yml  manual or tag-triggered npm publish of the 5 packages (needs NPM_TOKEN)
 examples/
 ├── bug-hunt/events.jsonl    clean 14-event execution, includes a decision.point
 ├── bug-hunt/contract.yml    the contract for it (verdict: FAILED)

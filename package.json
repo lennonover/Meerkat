@@ -1,6 +1,6 @@
 {
   "name": "meerkat",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,12 +10,21 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "meerkat": "node packages/cli/dist/index.js"
+    "meerkat": "node packages/cli/dist/index.js",
+    "demo": "node packages/cli/dist/index.js demo"
   },
   "devDependencies": {
+    "@meerkat/cli": "workspace:*",
     "@types/node": "^22.10.2",
     "@vitest/coverage-v8": "2.1.9",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  }
+  },
+  "description": "Score agents, turn real runs into reusable evals — and tell you whether the score can be trusted.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lennonover/Meerkat.git"
+  },
+  "homepage": "https://github.com/lennonover/Meerkat#readme"
 }

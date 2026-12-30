@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { confirmDraftContractText, parseContract, parseContractMeta, renderFrozenDraft, type ContractMeta } from '@meerkat/contracts'
 import {
   auditSemantic,
@@ -217,6 +220,8 @@ function usage(): string {
     'meerkat — 给 Agent 打分，并且告诉你这个分可不可信',
     '',
     '用法：',
+    '  meerkat demo [--out <dir>]                                 内置 fixture 零配置跑通全链路（timeline / verify / audit /',
+    '                  signals / compare / report），终端摘要 + 单文件 HTML；不联网、不需要 LLM',
     '  meerkat timeline <events.jsonl>                            读取事件流，去重排序并打印时间线',
     '  meerkat verify <events.jsonl> --contract <contract.yml>    按契约判定单次执行',
     '  meerkat audit --contract <contract.yml> --cases <gold.jsonl>',
@@ -1834,6 +1839,141 @@ async function runSemantic(rest: string[]): Promise<number> {
   return errors.length > 0 ? 1 : 0
 }
 
+function runDemo(rest: string[]): number {
+  let outDir: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]
+    if (arg === '--out') {
+      const next = rest[i + 1]
+      if (next === undefined || next.startsWith('-')) {
+        console.error('demo --out 缺少目录参数')
+        return 2
+      }
+      outDir = next
+      i++
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('用法：meerkat demo [--out <dir>]\n\n内置 fixture 零配置跑通全链路（timeline / verify / audit / signals / compare / report），\n输出终端摘要 + 单文件 HTML 报告；不联网、不需要 LLM、不写当前目录。')
+      return 0
+    } else {
+      console.error(`demo 不认识参数：${arg}\n用法：meerkat demo [--out <dir>]`)
+      return 2
+    }
+  }
+
+  const demoDir = resolve(fileURLToPath(new URL('../demo/', import.meta.url)))
+  if (!existsSync(demoDir)) {
+    console.error(`找不到内置 demo 数据：${demoDir}（安装包缺少 demo/ 目录，请重新安装）`)
+    return 2
+  }
+  const workDir = outDir === undefined ? mkdtempSync(join(tmpdir(), 'meerkat-demo-')) : resolve(outDir)
+  if (workDir === demoDir || workDir.startsWith(demoDir + '/')) {
+    console.error(`--out 不能指向内置 demo 数据目录：${demoDir}`)
+    return 2
+  }
+  try {
+    mkdirSync(workDir, { recursive: true })
+  } catch (err) {
+    console.error(`创建输出目录失败 ${workDir}：${(err as Error).message}`)
+    return 2
+  }
+
+  const self = fileURLToPath(import.meta.url)
+  const exec = (args: string[]): { code: number; stdout: string; stderr: string } => {
+    const r = spawnSync(process.execPath, [self, ...args], { encoding: 'utf8' })
+    return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+  }
+  const display = (args: string[]): string =>
+    `meerkat ${args.map((a) => (a.startsWith(demoDir) ? `demo/${a.slice(demoDir.length)}` : a)).join(' ')}`
+
+  const steps: { title: string; args: string[]; expect: number[] }[] = [
+    { title: '时间线（timeline）', args: ['timeline', join(demoDir, 'cases/pos-baseline.jsonl')], expect: [0] },
+    {
+      title: '判分：正向执行（verify）',
+      args: ['verify', join(demoDir, 'cases/pos-baseline.jsonl'), '--contract', join(demoDir, 'contract.yml')],
+      expect: [0],
+    },
+    {
+      title: '判分：原样重试泄漏（verify，预期 FAILED）',
+      args: ['verify', join(demoDir, 'failure-case.jsonl'), '--contract', join(demoDir, 'failure-contract.yml')],
+      expect: [1],
+    },
+    {
+      title: '考判分器：规则级双向对照（audit）',
+      args: ['audit', '--contract', join(demoDir, 'contract.yml'), '--cases', join(demoDir, 'gold.jsonl')],
+      expect: [0],
+    },
+    {
+      title: '轨迹信号粗筛（signals）',
+      args: [
+        'signals', '--contract', join(demoDir, 'contract.yml'),
+        join(demoDir, 'cases/pos-baseline.jsonl'), join(demoDir, 'cases/pos-variant.jsonl'),
+        join(demoDir, 'cases/neg-guard.jsonl'), join(demoDir, 'cases/neg-claim.jsonl'),
+        join(demoDir, 'failure-case.jsonl'),
+      ],
+      expect: [0],
+    },
+    {
+      title: '发布前后配对对比（compare，显著回归 → 退出码 1）',
+      args: [
+        'compare', '--a', join(demoDir, 'runs-a.jsonl'), '--b', join(demoDir, 'runs-b.jsonl'),
+        '--contract', join(demoDir, 'compare-contract.yml'),
+      ],
+      expect: [0, 1],
+    },
+  ]
+
+  console.log('Meerkat demo · 内置真实录像跑通全链路（纯本地，无 LLM，无网络）')
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!
+    console.log(`\n── ${i + 1}/${steps.length + 1} ${step.title} ──`)
+    console.log(`$ ${display(step.args)}`)
+    const r = exec(step.args)
+    if (!step.expect.includes(r.code)) {
+      console.error(`demo 步骤 ${i + 1} 意外退出（exit ${r.code}）\n${r.stderr || r.stdout}`)
+      return 2
+    }
+    process.stdout.write(r.stdout)
+    if (r.stderr !== '') process.stderr.write(r.stderr)
+  }
+
+  // 同路径再跑一次拿 JSON，供 report 汇总（与终端展示的是同一份确定性输入）
+  const auditJson = exec(['audit', '--contract', join(demoDir, 'contract.yml'), '--cases', join(demoDir, 'gold.jsonl'), '--json'])
+  const compareJson = exec([
+    'compare', '--a', join(demoDir, 'runs-a.jsonl'), '--b', join(demoDir, 'runs-b.jsonl'),
+    '--contract', join(demoDir, 'compare-contract.yml'), '--json',
+  ])
+  if (auditJson.code !== 0 || compareJson.code > 1) {
+    console.error(`demo 生成汇总输入失败（audit exit ${auditJson.code} / compare exit ${compareJson.code}）`)
+    return 2
+  }
+  const auditFile = join(workDir, 'audit.json')
+  const compareFile = join(workDir, 'compare.json')
+  writeFileSync(auditFile, auditJson.stdout, 'utf8')
+  writeFileSync(compareFile, compareJson.stdout, 'utf8')
+
+  const htmlFile = join(workDir, 'report.html')
+  const reportArgs = [
+    'report', '--runs', join(demoDir, 'runs-b.jsonl'), '--contract', join(demoDir, 'compare-contract.yml'),
+    '--audit', auditFile, '--compare', compareFile,
+    '--title', 'Meerkat demo · 判分器可信度全链路', '--html', htmlFile,
+  ]
+  console.log(`\n── ${steps.length + 1}/${steps.length + 1} 汇总报告（report：终端 + 单文件 HTML） ──`)
+  console.log(`$ ${display(reportArgs)}`)
+  const report = exec(reportArgs)
+  if (report.code !== 0) {
+    console.error(`demo 报告步骤失败（exit ${report.code}）\n${report.stderr || report.stdout}`)
+    return 2
+  }
+  process.stdout.write(report.stdout)
+  if (report.stderr !== '') process.stderr.write(report.stderr)
+
+  console.log(`\n演示完成 · 判分器 4/4 一致（误差率仅作补充、不可外推），发布对比检出显著回归。`)
+  console.log(`单文件 HTML 报告（零脚本 / 零外链 / 可归档可 diff）：${htmlFile}`)
+  console.log(`JSON 输入：${auditFile} · ${compareFile}`)
+  console.log(`下一步：meerkat init（采集 Claude Code）或 meerkat import --format pi|claude-code|otel（导入已有录像）`)
+  return 0
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
 
@@ -1841,6 +1981,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(usage())
     return 0
   }
+  if (command === 'demo') return runDemo(rest)
   if (command === 'timeline') return runTimeline(rest)
   if (command === 'verify') return runVerify(rest)
   if (command === 'audit') return runAudit(rest)

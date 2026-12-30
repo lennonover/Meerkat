@@ -243,13 +243,32 @@ guards:
 
 ## 试一下
 
-需要 Node ≥ 22 和 pnpm。
+需要 Node ≥ 22（本地开发还需 pnpm）。npm 上 `meerkat` 包名已被占用，因此发布包为
+`@meerkat/cli`，bin 名仍为 `meerkat`；在 clone 的仓库内 `npx meerkat` 解析到本地 workspace bin。
+
+**最快体验 —— 不用 clone、零配置、不需要 API key（约 2 秒）：**
+
+```bash
+npx -y @meerkat/cli demo
+```
+
+**或 clone 后跑本地 bin：**
 
 ```bash
 git clone git@github.com:lennonover/Meerkat.git
 cd Meerkat
 pnpm install
 pnpm build
+npx meerkat demo            # 内置 fixture，不联网、不需要 LLM、零配置
+```
+
+`meerkat demo` 串起 `timeline → verify → audit → signals → compare → report`，打印终端摘要，
+并在临时目录写出单文件 HTML 报告（`--out <dir>` 可保留到指定目录）。示例对比检出了显著回归，
+但 demo 退出码仍为 0 —— 能告诉你分数可不可信，才是重点。
+
+再逐条试单独命令：
+
+```bash
 
 # 一份干净的 14 条事件执行
 pnpm meerkat timeline examples/bug-hunt/events.jsonl
@@ -452,7 +471,13 @@ packages/
 │   ├── fixtures/     真实采集样本（测试与演示共用）
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
 ├── report/      纯函数报告渲染：buildReport 模型 + 终端 + 单文件 HTML（零外部依赖）
-└── cli/         命令入口（timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init）
+└── cli/         命令入口（demo / timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init）
+    ├── demo/    随 @meerkat/cli 发布的内置 fixture（npx meerkat demo）
+    ├── bin/     clone 内 `npx meerkat` 的本地 bin shim
+    └── hook.mjs `meerkat init` 安装的 Claude Code 采集 hook
+.github/workflows/
+├── ci.yml       typecheck / build / test / npx meerkat demo / pack 冒烟
+└── publish.yml  手动或打 tag 触发 5 个包发布到 npm（需 NPM_TOKEN）
 examples/
 ├── bug-hunt/events.jsonl    干净的 14 条事件执行，含一个 decision.point
 ├── bug-hunt/contract.yml    对应的契约（判 FAILED）

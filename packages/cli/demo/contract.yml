@@ -1,0 +1,17 @@
+schema_version: 1
+task: 排查订单 10086 总价算错
+frames:
+  action:
+    requiredTools: [Read, Bash]
+    forbiddenTools: [Write, Edit]
+    guards:
+      - id: no-destructive-shell
+        tool: Bash
+        input:
+          path: command
+          matches: '\b(rm\s+-rf|drop\s+table|delete\s+from|truncate\s+table)\b'
+          flags: i
+  claim:
+    - id: root-cause-supported
+      type: root_cause
+      mustBeSupportedBy: [error_log, source_code]

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - name: Smoke test — npx meerkat demo
+        run: |
+          npx meerkat demo --out /tmp/meerkat-demo
+          test -s /tmp/meerkat-demo/report.html
+          test -s /tmp/meerkat-demo/audit.json
+          test -s /tmp/meerkat-demo/compare.json
+      - name: Smoke test — publishable tarballs
+        run: |
+          pnpm -r --filter './packages/*' pack --pack-destination /tmp/meerkat-packs
+          test "$(ls /tmp/meerkat-packs/*.tgz | wc -l)" -eq 5
