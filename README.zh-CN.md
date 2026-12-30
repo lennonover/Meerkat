@@ -1,7 +1,7 @@
 <div align="center">
   <img src="logo.webp" alt="Meerkat" width="160">
   <h1>Meerkat</h1>
-  <p><strong>给 Agent 打分、把真实任务沉淀成可复用评测，并告诉你这个分可不可信。</strong></p>
+  <p><strong>给 Agent 执行打分、把真实任务沉淀成可复用评测、一句话从自己的轨迹造针对性基准，并告诉你这个分可不可信。</strong></p>
   <p>
     <a href="README.md">English</a>
     ·

@@ -20,7 +20,7 @@
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   },
-  "description": "Score agents, turn real runs into reusable evals — and tell you whether the score can be trusted.",
+  "description": "Score agent runs, turn real runs into reusable evals, synthesize targeted benchmarks from your own traces — and tell you whether the score can be trusted.",
   "license": "MIT",
   "repository": {
     "type": "git",

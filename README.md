@@ -1,7 +1,7 @@
 <div align="center">
   <img src="logo.webp" alt="Meerkat" width="160">
   <h1>Meerkat</h1>
-  <p><strong>Score agents, turn real runs into reusable evals — and tell you whether the score can be trusted.</strong></p>
+  <p><strong>Score agent runs, turn real runs into reusable evals, synthesize targeted benchmarks from your own traces — and tell you whether the score can be trusted.</strong></p>
   <p>
     <a href="README.zh-CN.md">简体中文</a>
     ·
