@@ -4,7 +4,7 @@
  * 用法（把 <repo> 换成 meerkat 仓库路径，或装包后的 node_modules 路径）：
  *   pi -e <repo>/packages/formats/extensions/pi-report-claim.ts -p "..."
  *
- * 导入器（@meerkat/formats 的 importPiSession）会把这个工具调用映射成
+ * 导入器（@meerkat-labs/formats 的 importPiSession）会把这个工具调用映射成
  * evidence.added + claim.submitted，且不计入 action 工具统计。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

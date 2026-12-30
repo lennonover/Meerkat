@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { confirmDraftContractText, parseContract, parseContractMeta, renderFrozenDraft, type ContractMeta } from '@meerkat/contracts'
+import { confirmDraftContractText, parseContract, parseContractMeta, renderFrozenDraft, type ContractMeta } from '@meerkat-labs/contracts'
 import {
   auditSemantic,
   auditVerdicts,
@@ -40,15 +40,15 @@ import {
   type Timeline,
   type Verdict,
   type ViolationExample,
-} from '@meerkat/core'
-import { DEFAULT_REDACT_RULES, importClaudeCode, importOtelSpans, importPiSession, type ImportResult } from '@meerkat/formats'
+} from '@meerkat-labs/core'
+import { DEFAULT_REDACT_RULES, importClaudeCode, importOtelSpans, importPiSession, type ImportResult } from '@meerkat-labs/formats'
 import {
   buildReport,
   renderHtmlReport,
   renderTerminalReport,
   type ReportAuditInput,
   type ReportRun,
-} from '@meerkat/report'
+} from '@meerkat-labs/report'
 import { runInit } from './init.js'
 import { addGoldCase, confirmGoldCase, listGoldCases } from './gold.js'
 import { callLlm, resolveLlmConfig } from './llm.js'
@@ -415,7 +415,7 @@ function runImport(rest: string[]): number {
   }
   const effectiveMaxChars = retainRaw || contractRetainRaw ? undefined : (maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS)
 
-  let redactRules: import('@meerkat/formats').RedactionRules | undefined
+  let redactRules: import('@meerkat-labs/formats').RedactionRules | undefined
   if (redactRulesFile !== undefined) {
     const rulesText = readFileOrFail(redactRulesFile)
     if (rulesText === null) return 1
@@ -424,7 +424,7 @@ function runImport(rest: string[]): number {
       if (value !== null && typeof value === 'object') {
         const obj = value as { version?: unknown; rules?: unknown }
         if (typeof obj.version === 'string' && Array.isArray(obj.rules)) {
-          redactRules = value as import('@meerkat/formats').RedactionRules
+          redactRules = value as import('@meerkat-labs/formats').RedactionRules
         }
       }
     } catch {

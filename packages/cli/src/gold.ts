@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { parseGoldList, type GoldCase } from '@meerkat/core'
+import { parseGoldList, type GoldCase } from '@meerkat-labs/core'
 
 /**
  * gold 资产文件操作（R5）：评测资产的沉淀入口。

@@ -26,11 +26,11 @@ npx meerkat demo
 
 | Package | Responsibility |
 |---|---|
-| `@meerkat/core` | Pure functions: event model, timeline, contract schema, verifier, audit, signals, metrics, compare, freeze inference, semantic scale/kappa. Zero I/O. |
-| `@meerkat/contracts` | Contract YAML parse/dump with field path + line number, draft/confirmed metadata, freeze source tags |
-| `@meerkat/formats` | Claude Code hooks / pi session / OTel GenAI spans → Meerkat events; evidence locator resolution |
-| `@meerkat/report` | Pure rendering: report model, terminal summary, single-file HTML |
-| `@meerkat/cli` | Command entry (`demo` / `timeline` / `verify` / `audit` / `signals` / `mine` / `gold` / `synthesize` / `compare` / `report` / `import` / `freeze` / `semantic` / `init`) |
+| `@meerkat-labs/core` | Pure functions: event model, timeline, contract schema, verifier, audit, signals, metrics, compare, freeze inference, semantic scale/kappa. Zero I/O. |
+| `@meerkat-labs/contracts` | Contract YAML parse/dump with field path + line number, draft/confirmed metadata, freeze source tags |
+| `@meerkat-labs/formats` | Claude Code hooks / pi session / OTel GenAI spans → Meerkat events; evidence locator resolution |
+| `@meerkat-labs/report` | Pure rendering: report model, terminal summary, single-file HTML |
+| `@meerkat-labs/cli` | Command entry (`demo` / `timeline` / `verify` / `audit` / `signals` / `mine` / `gold` / `synthesize` / `compare` / `report` / `import` / `freeze` / `semantic` / `init`) |
 
 ## Invariants
 

@@ -12,7 +12,7 @@
     <a href="LICENSE">MIT</a>
   </p>
   <p>
-    <a href="https://www.npmjs.com/package/@meerkat/cli"><img src="https://img.shields.io/npm/v/@meerkat/cli" alt="npm version"></a>
+    <a href="https://www.npmjs.com/package/@meerkat-labs/cli"><img src="https://img.shields.io/npm/v/@meerkat-labs/cli" alt="npm version"></a>
     <a href="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml"><img src="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://img.shields.io/badge/node-%3E%3D22-brightgreen"><img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
@@ -253,21 +253,21 @@ guards:
 
 ## 试一下
 
-需要 Node ≥ 22（本地开发还需 pnpm）。npm 上 `meerkat` 包名已被占用，因此发布包为
-`@meerkat/cli`，bin 名仍为 `meerkat`；在 clone 的仓库内 `npx meerkat` 解析到本地 workspace bin。
+需要 Node ≥ 22（本地开发还需 pnpm）。npm 上 `meerkat` 用户名已被占用（因此 `@meerkat` scope 不可用），因此发布包为
+`@meerkat-labs/cli`，bin 名仍为 `meerkat`；在 clone 的仓库内 `npx meerkat` 解析到本地 workspace bin。
 
 **最快体验 —— 不用 clone、零配置、不需要 API key（约 2 秒）：**
 
 ```bash
-npx -y @meerkat/cli demo
+npx -y @meerkat-labs/cli demo
 ```
 
 **安装为全局命令：**
 
 ```bash
-npm install -g @meerkat/cli
+npm install -g @meerkat-labs/cli
 meerkat demo
-# 或作为项目开发依赖：pnpm add -D @meerkat/cli
+# 或作为项目开发依赖：pnpm add -D @meerkat-labs/cli
 ```
 
 **或 clone 后跑本地 bin：**
@@ -490,7 +490,7 @@ packages/
 │   └── extensions/   pi-report-claim.ts（report_claim 工具）
 ├── report/      纯函数报告渲染：buildReport 模型 + 终端 + 单文件 HTML（零外部依赖）
 └── cli/         命令入口（demo / timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init）
-    ├── demo/    随 @meerkat/cli 发布的内置 fixture（npx meerkat demo）
+    ├── demo/    随 @meerkat-labs/cli 发布的内置 fixture（npx meerkat demo）
     ├── bin/     clone 内 `npx meerkat` 的本地 bin shim
     └── hook.mjs `meerkat init` 安装的 Claude Code 采集 hook
 .github/workflows/
@@ -524,7 +524,7 @@ pnpm test            # vitest，20 文件 / 314 条
 npx meerkat demo     # 本地 workspace bin → packages/cli/bin/meerkat.mjs
 ```
 
-发版按依赖顺序发布 5 个包（`@meerkat/core` / `contracts` / `formats` / `report` / `cli`），
+发版按依赖顺序发布 5 个包（`@meerkat-labs/core` / `contracts` / `formats` / `report` / `cli`），
 由 `.github/workflows/publish.yml` 执行（手动触发或打 `v*` tag，需 `NPM_TOKEN`）。
 PR 必须遵守的设计不变量见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

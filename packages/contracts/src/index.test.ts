@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildTimeline, parseEventLines, verify } from '@meerkat/core'
+import { buildTimeline, parseEventLines, verify } from '@meerkat-labs/core'
 import { dumpContract, parseContract } from './index.js'
 
 function example(name: string): string {

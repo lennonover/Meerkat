@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addGoldCase, confirmGoldCase, listGoldCases } from './gold.js'
-import type { GoldCase } from '@meerkat/core'
+import type { GoldCase } from '@meerkat-labs/core'
 
 const dirs: string[] = []
 

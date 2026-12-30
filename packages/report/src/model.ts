@@ -19,7 +19,7 @@ import {
   type SignalFinding,
   type Verdict,
   type VerdictStatus,
-} from '@meerkat/core'
+} from '@meerkat-labs/core'
 
 /**
  * R3 report：把一次评测的结果整理成可读、可归档、可 diff 的模型，

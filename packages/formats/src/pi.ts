@@ -1,4 +1,4 @@
-import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat/core'
+import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat-labs/core'
 import { CLAIM_TOOL_NAME, parseClaimArgs } from './claim.js'
 import { resolveEvidence, type TrailRecord } from './locate.js'
 import { compileRedaction, isObject, num, redactEvents, str, timeOf, truncateToolOutputs, type EventBody } from './util.js'

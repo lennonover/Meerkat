@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Event, JsonValue } from '@meerkat/core'
+import type { Event, JsonValue } from '@meerkat-labs/core'
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

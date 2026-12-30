@@ -1,5 +1,5 @@
 {
-  "name": "@meerkat/formats",
+  "name": "@meerkat-labs/formats",
   "version": "0.1.0",
   "type": "module",
   "exports": {
@@ -17,7 +17,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@meerkat/core": "workspace:*"
+    "@meerkat-labs/core": "workspace:*"
   },
   "license": "MIT",
   "repository": {

@@ -1,4 +1,4 @@
-import type { AuditReport, CompareReport, SignalFinding, VerdictStatus } from '@meerkat/core'
+import type { AuditReport, CompareReport, SignalFinding, VerdictStatus } from '@meerkat-labs/core'
 import type { ReportCase, ReportModel } from './model.js'
 
 const VERDICT_MARK: Record<VerdictStatus, string> = {

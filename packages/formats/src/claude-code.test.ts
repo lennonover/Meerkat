@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ContractSchema, buildTimeline, parseEventLines, verify, type Contract } from '@meerkat/core'
+import { ContractSchema, buildTimeline, parseEventLines, verify, type Contract } from '@meerkat-labs/core'
 import { importClaudeCode } from './claude-code.js'
 
 const fixture = (name: string): string => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8')

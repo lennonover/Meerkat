@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildTimeline, parseEventLines, verify, type Contract } from '@meerkat/core'
+import { buildTimeline, parseEventLines, verify, type Contract } from '@meerkat-labs/core'
 import { importOtelSpans } from './otel.js'
 
 function s(key: string, value: string) {

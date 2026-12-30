@@ -7,7 +7,7 @@ All notable changes to Meerkat are documented here. Format follows
 ## [0.1.0] - 2026-12-30
 
 First public release: R0–R8 complete. Five packages published in dependency order:
-`@meerkat/core`, `@meerkat/contracts`, `@meerkat/formats`, `@meerkat/report`, `@meerkat/cli`
+`@meerkat-labs/core`, `@meerkat-labs/contracts`, `@meerkat-labs/formats`, `@meerkat-labs/report`, `@meerkat-labs/cli`
 (bin `meerkat`).
 
 ### Added

@@ -1,4 +1,4 @@
-import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat/core'
+import { canonicalToolName, type Event, type JsonValue, type ModelUsage } from '@meerkat-labs/core'
 import type { ImportOptions, ImportResult } from './types.js'
 import { isObject, num, str, timeOf, type EventBody, type RedactionRules } from './util.js'
 import { applyImportPrivacy } from './pi.js'

@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { parseContract } from '@meerkat/contracts'
-import { parseGoldList } from '@meerkat/core'
+import { parseContract } from '@meerkat-labs/contracts'
+import { parseGoldList } from '@meerkat-labs/core'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLI = resolve(HERE, '../dist/index.js')

@@ -1,5 +1,5 @@
 {
-  "name": "@meerkat/core",
+  "name": "@meerkat-labs/core",
   "version": "0.1.0",
   "type": "module",
   "exports": {

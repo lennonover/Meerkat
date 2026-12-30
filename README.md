@@ -12,7 +12,7 @@
     <a href="LICENSE">MIT</a>
   </p>
   <p>
-    <a href="https://www.npmjs.com/package/@meerkat/cli"><img src="https://img.shields.io/npm/v/@meerkat/cli" alt="npm version"></a>
+    <a href="https://www.npmjs.com/package/@meerkat-labs/cli"><img src="https://img.shields.io/npm/v/@meerkat-labs/cli" alt="npm version"></a>
     <a href="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml"><img src="https://github.com/lennonover/Meerkat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://img.shields.io/badge/node-%3E%3D22-brightgreen"><img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node >= 22"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
@@ -253,22 +253,22 @@ guards:
 
 ## Try it
 
-Requires Node ≥ 22 (pnpm only for local development). The npm package name `meerkat` is
-already taken, so the published package is `@meerkat/cli` with bin name `meerkat`; inside
+Requires Node ≥ 22 (pnpm only for local development). The npm username `meerkat` (and therefore the `@meerkat` scope) is
+already taken, so the published package is `@meerkat-labs/cli` with bin name `meerkat`; inside
 a clone, `npx meerkat` resolves to the local workspace bin.
 
 **Fastest — no clone, no config, no API key (~2s):**
 
 ```bash
-npx -y @meerkat/cli demo
+npx -y @meerkat-labs/cli demo
 ```
 
 **Install as a CLI:**
 
 ```bash
-npm install -g @meerkat/cli
+npm install -g @meerkat-labs/cli
 meerkat demo
-# or as a dev dependency: pnpm add -D @meerkat/cli
+# or as a dev dependency: pnpm add -D @meerkat-labs/cli
 ```
 
 **Or clone and run the local bin:**
@@ -503,7 +503,7 @@ packages/
 │   └── extensions/   pi-report-claim.ts (the report_claim tool)
 ├── report/      pure rendering: buildReport model + terminal + single-file HTML (zero external deps)
 └── cli/         command entry (demo / timeline / verify / audit / signals / mine / gold / synthesize / compare / report / import / freeze / semantic / init)
-    ├── demo/    self-contained fixtures shipped with @meerkat/cli (npx meerkat demo)
+    ├── demo/    self-contained fixtures shipped with @meerkat-labs/cli (npx meerkat demo)
     ├── bin/     local bin shim for `npx meerkat` inside a clone
     └── hook.mjs Claude Code capture hook installed by `meerkat init`
 .github/workflows/
@@ -537,8 +537,8 @@ pnpm test            # vitest, 20 files / 314 tests
 npx meerkat demo     # local workspace bin -> packages/cli/bin/meerkat.mjs
 ```
 
-Releases publish 5 packages (`@meerkat/core`, `@meerkat/contracts`, `@meerkat/formats`,
-`@meerkat/report`, `@meerkat/cli`) in dependency order via `.github/workflows/publish.yml`
+Releases publish 5 packages (`@meerkat-labs/core`, `@meerkat-labs/contracts`, `@meerkat-labs/formats`,
+`@meerkat-labs/report`, `@meerkat-labs/cli`) in dependency order via `.github/workflows/publish.yml`
 (manual dispatch or `v*` tag; needs `NPM_TOKEN`). See [CONTRIBUTING.md](CONTRIBUTING.md)
 for the design invariants every PR must preserve.
 

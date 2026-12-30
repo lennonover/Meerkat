@@ -1,5 +1,5 @@
 {
-  "name": "@meerkat/cli",
+  "name": "@meerkat-labs/cli",
   "version": "0.1.0",
   "type": "module",
   "bin": {
@@ -11,10 +11,10 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@meerkat/contracts": "workspace:*",
-    "@meerkat/core": "workspace:*",
-    "@meerkat/formats": "workspace:*",
-    "@meerkat/report": "workspace:*"
+    "@meerkat-labs/contracts": "workspace:*",
+    "@meerkat-labs/core": "workspace:*",
+    "@meerkat-labs/formats": "workspace:*",
+    "@meerkat-labs/report": "workspace:*"
   },
   "license": "MIT",
   "repository": {

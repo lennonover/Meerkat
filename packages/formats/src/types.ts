@@ -1,4 +1,4 @@
-import type { Event } from '@meerkat/core'
+import type { Event } from '@meerkat-labs/core'
 import type { RedactionRules } from './util.js'
 
 export interface ImportResult {

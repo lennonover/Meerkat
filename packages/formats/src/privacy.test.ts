@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_REDACT_RULES, compileRedaction, importPiSession, redactEvents, truncateToolOutputs } from './index.js'
-import type { Event } from '@meerkat/core'
+import type { Event } from '@meerkat-labs/core'
 
 function completedWithOutput(output: unknown): Event {
   return {

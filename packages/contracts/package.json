@@ -1,5 +1,5 @@
 {
-  "name": "@meerkat/contracts",
+  "name": "@meerkat-labs/contracts",
   "version": "0.1.0",
   "type": "module",
   "exports": {
@@ -16,7 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@meerkat/core": "workspace:*",
+    "@meerkat-labs/core": "workspace:*",
     "yaml": "^2.6.0"
   },
   "license": "MIT",

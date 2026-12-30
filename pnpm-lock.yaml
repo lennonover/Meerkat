@@ -8,7 +8,7 @@ importers:
 
   .:
     devDependencies:
-      '@meerkat/cli':
+      '@meerkat-labs/cli':
         specifier: workspace:*
         version: link:packages/cli
       '@types/node':
@@ -26,22 +26,22 @@ importers:
 
   packages/cli:
     dependencies:
-      '@meerkat/contracts':
+      '@meerkat-labs/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@meerkat/core':
+      '@meerkat-labs/core':
         specifier: workspace:*
         version: link:../core
-      '@meerkat/formats':
+      '@meerkat-labs/formats':
         specifier: workspace:*
         version: link:../formats
-      '@meerkat/report':
+      '@meerkat-labs/report':
         specifier: workspace:*
         version: link:../report
 
   packages/contracts:
     dependencies:
-      '@meerkat/core':
+      '@meerkat-labs/core':
         specifier: workspace:*
         version: link:../core
       yaml:
@@ -56,13 +56,13 @@ importers:
 
   packages/formats:
     dependencies:
-      '@meerkat/core':
+      '@meerkat-labs/core':
         specifier: workspace:*
         version: link:../core
 
   packages/report:
     dependencies:
-      '@meerkat/core':
+      '@meerkat-labs/core':
         specifier: workspace:*
         version: link:../core
 

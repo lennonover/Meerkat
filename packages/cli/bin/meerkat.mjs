@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 仓库内 bin shim：clone 后 `pnpm install && pnpm build && npx meerkat demo` 直接走这里。
-// 发布到 npm 的 @meerkat/cli 直接把 bin 指向 ./dist/index.js，不经过此文件。
+// 发布到 npm 的 @meerkat-labs/cli 直接把 bin 指向 ./dist/index.js，不经过此文件。
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 

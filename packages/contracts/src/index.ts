@@ -1,4 +1,4 @@
-import { ContractSchema, type Contract } from '@meerkat/core'
+import { ContractSchema, type Contract } from '@meerkat-labs/core'
 import { LineCounter, parseDocument, stringify, type Document } from 'yaml'
 
 export interface ContractIssue {

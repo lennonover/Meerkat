@@ -1,4 +1,4 @@
-import type { CheckStatus, VerdictStatus } from '@meerkat/core'
+import type { CheckStatus, VerdictStatus } from '@meerkat-labs/core'
 import type { ReportCase, ReportModel } from './model.js'
 
 /**

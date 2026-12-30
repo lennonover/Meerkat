@@ -12,7 +12,7 @@ import {
   type RunRecord,
   type SignalFinding,
   type Verdict,
-} from '@meerkat/core'
+} from '@meerkat-labs/core'
 import {
   buildReport,
   escapeHtml,
